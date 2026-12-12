@@ -130,6 +130,9 @@ Differences from bd 1.3.0 left alone, found by review and not worth the code:
 - A flag value that reads `--readonly`: the fake strips it wherever it sits, bd takes it as the value. `create --silent --title --readonly` makes an issue titled `--readonly` in bd; the fake exits 1 with `flag needs an argument: --title`, and that call is not logged as a refusal. `-C` may have the same flaw (untested).
 - Malformed writes under `--readonly`, `BD_READONLY` or the config key differ from bd in stderr only (both exit 1 and write nothing). `delete` with no id: bd prints the read-only line, the fake `delete needs an issue id`. bd does not check read-only first for every verb either: `update`, `create` and `dep add` print their arity error first.
 - A `config.yaml` bd cannot parse is ignored by bd, so its `readonly:` line is too; the fake reads line by line and would still honor it.
+- Duplicate `readonly:` keys: bd cannot parse the file and ignores it, so a write goes through; the fake takes the last key (`false` then `true` refuses the write).
+- An indented `readonly:` is ignored by the fake. bd reads it as top-level when it is the only entry in the file, as it is in a freshly initialised `config.yaml`, which is all comments.
+- A `readonly:` value the fake cannot place as on or off (a tag such as `!!bool`, an anchor or alias, a block scalar, a number but 0 and 1) exits 64 on every call, reads included. bd reads any nonzero number as on.
 
 ## Drift protection
 

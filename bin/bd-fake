@@ -210,8 +210,11 @@ def resolve_readonly(root):
     """bd's order: --readonly[=bool], then BD_READONLY, then `readonly:` in <root>/.beads/config.yaml.
 
     A set BD_READONLY ends the search even when Go's ParseBool refuses it (that is off, with
-    no error); an empty one is unset. Only a top-level `readonly:` line is read, the key in
-    any case, the value with a trailing comment and one pair of quotes dropped.
+    no error); an empty one is unset. In the file only a column-0 key is read: `readonly` in
+    any case, one pair of quotes and spaces before the colon allowed, a comment after a space
+    or tab dropped. A file that is not UTF-8 is ignored whole, as bd ignores it. A value this
+    cannot place as on or off (a tag, anchor, alias, block scalar, a number but 0 and 1) is
+    unsupported, not guessed at.
     """
     global READONLY
     if READONLY_FLAG is not None:
@@ -222,17 +225,38 @@ def resolve_readonly(root):
         READONLY = env in GO_TRUE
         return
     try:
-        with open(os.path.join(root, ".beads", "config.yaml")) as f:
-            lines = f.read().splitlines()
-    except OSError:
+        with open(os.path.join(root, ".beads", "config.yaml"), "rb") as f:
+            lines = f.read().decode("utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
         return
     for line in lines:
         key, colon, v = line.partition(":")
+        key = key.rstrip(" ")
+        if len(key) > 1 and key[0] == key[-1] and key[0] in "\"'":
+            key = key[1:-1]
         if colon and key.lower() == "readonly" and v[:1] in ("", " ", "\t"):
-            v = v.split(" #", 1)[0].strip()
-            if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
+            cut = min([n for n in (v.find(" #"), v.find("\t#")) if n >= 0], default=len(v))
+            v = v[:cut].strip(" \t")
+            quoted = len(v) > 1 and v[0] == v[-1] and v[0] in "\"'"
+            if quoted:
                 v = v[1:-1]
+            elif v not in GO_TRUE and v not in GO_FALSE and not placed_off(v):
+                unsupported("readonly: %s in config.yaml" % v)
             READONLY = v in GO_TRUE
+
+
+def placed_off(v):
+    """An unquoted config value bd reads as off: a string ParseBool refuses, or null."""
+    if v[:1] in ("!", "&", "*", "|", ">"):
+        return False
+    n = v.lstrip("+-").replace("_", "")
+    if n[:2].lower() in ("0x", "0o", "0b"):
+        return False
+    try:
+        float(n)
+    except ValueError:
+        return True
+    return not any(c.isdigit() for c in n)
 
 
 def parse(verb, args):

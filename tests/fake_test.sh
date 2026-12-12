@@ -419,6 +419,25 @@ for line in 'readonly: false' 'readonly: yes' 'readonly: maybe' 'readonly: 0' 'r
   cfg "$line"; is "'${line//$'\n'/ }' writes" "0" "$(WROTE)"
 done
 cfg 'readonly: false'; is "BD_READONLY=1 ranks above 'readonly: false'" "1" "$(BD_READONLY=1 WROTE)"
+TAB=$'\t'
+for line in "readonly: true${TAB}# c" 'readonly : true' 'readonly   :   true' '"readonly": true' "'readonly': true" '"readonly" : "true"' "readonly:${TAB}true" 'readonly: "1"' "readonly: 'T'" 'READONLY: true'; do
+  cfg "$line"; is "'${line//$TAB/<TAB>}' refuses" "1" "$(WROTE)"
+done
+for line in 'readonly: on' 'readonly: y' 'readonly: [true]' 'readonly: true#c' 'readonly: "0"' 'readonly: "2"' 'readonly: ~' 'readonly: null' '"readonly":true' "readonly: false${TAB}# true" 'other: 2'; do
+  cfg "$line"; is "'$line' writes" "0" "$(WROTE)"
+done
+for line in 'readonly: !!bool true' 'readonly: 2' 'readonly: 1.0' 'readonly: 0x1' 'readonly: -1' 'readonly: 0.0' 'readonly: &a true' 'readonly: *a' 'readonly: | true' '"readonly": 2' "readonly : 2${TAB}# c"; do
+  cfg "$line"; : > "$T/cfg64.log"
+  BD_FAKE_REFUSAL_LOG="$T/cfg64.log" BR create --silent --title w >/dev/null 2>&1; is "'$line' is 64 on a write" "64" "$?"
+  is "and is logged as unsupported" "1" "$(grep -c 'unsupported (.*readonly' "$T/cfg64.log")"
+  BD_FAKE_REFUSAL_LOG="$T/cfg64.log" BR list --json >/dev/null 2>&1; is "and on a read" "64" "$?"
+  is "and a flag ranks above it" "0" "$(BR --readonly=false create --silent --title w >/dev/null 2>&1; echo $?)"
+  is "and so does BD_READONLY" "0" "$(BD_READONLY=0 WROTE)"
+done
+for line in $'# caf\xe9\nreadonly: false' $'# caf\xe9\nreadonly: true' $'readonly: true\n# caf\xe9' $'readonly: 2\n# caf\xe9' $'readonly: true\n\xff\xfe'; do
+  cfg "$line"; ERR=$(BR list --json 2>&1 >/dev/null); is "non-UTF-8 config.yaml: a read exits 0 with nothing on stderr" "0:" "$?:$ERR"
+  is "and a write goes through: the whole file is ignored" "0" "$(WROTE)"
+done
 printf '%s\n' "$CFG0" > "$CFG"
 is "with the line gone it writes again" "0" "$(WROTE)"
 

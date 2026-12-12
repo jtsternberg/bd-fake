@@ -384,6 +384,21 @@ calls() { # <root>
   for line in 'readonly: false' 'readonly: yes' 'readonly: maybe' 'readonly: 0' 'readonly:true' 'read-only: true'; do
     cfg "$line"; step "config $line writes" rc B create --silent --title "cfg-off"
   done
+  TAB=$'\t'
+  # Spellings of the key and the comment: valid YAML, so bd reads them.
+  for line in "readonly: true${TAB}# c" 'readonly : true' 'readonly   :   true' '"readonly": true' "'readonly': true" '"readonly" : "true"' "readonly:${TAB}true" 'readonly: "1"' "readonly: 'T'" 'READONLY: true'; do
+    cfg "$line"; errstep "config ${line//$TAB/<TAB>} create" B create --silent --title never
+  done
+  for line in 'readonly: on' 'readonly: y' 'readonly: [true]' 'readonly: true#c' 'readonly: "0"' 'readonly: "2"' 'readonly: ~' 'readonly: null' '"readonly":true' "readonly: false${TAB}# true"; do
+    cfg "$line"; step "config ${line//$TAB/<TAB>} writes" rc B create --silent --title "cfg-off"
+  done
+  # bd ignores a config.yaml that is not valid UTF-8 whole, so a `readonly: true` in it too.
+  for line in $'# caf\xe9\nreadonly: false' $'# caf\xe9\nreadonly: true' $'readonly: true\n# caf\xe9' $'readonly: true\n\xff\xfe'; do
+    cfg "$line"
+    step "config non-UTF-8 list" json B list --json --limit 1 --label agentic-run:run
+    step "config non-UTF-8 count" json B count --json
+    step "config non-UTF-8 writes" rc B create --silent --title "cfg-off"
+  done
   cfg 'readonly: false'
   errstep "config readonly: false, env BD_READONLY=1 create" RENV 1 create --silent --title never
   printf '%s\n' "$CFG0" > "$CFG"
