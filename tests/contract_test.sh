@@ -72,6 +72,12 @@ idstep() { # <var> <label> <cmd...>: a json step whose output's .id is set in <v
   printf '### %s rc=%s\n%s\n### id %s %s\n' "$2" "$_rc" "$_out" "$1" "$_id"
   printf -v "$1" '%s' "$_id"
 }
+errstep() { # <label> <cmd...>: a step whose compared text is the first `Error:` line on stderr
+  local label="$1" err rc; shift
+  err=$("$@" 2>&1 >/dev/null); rc=$?
+  printf '### %s rc=%s\n%s\n' "$label" "$rc" "$(grep -m1 '^Error:' <<<"$err")"
+  return "$rc"
+}
 calls() { # <root>
   local R="$1" E T1 T2 T3 T4 T5 G H X J1 J2 J3 J4 J6 J7 G3
   B() { bd -C "$R" "$@"; }
@@ -267,6 +273,77 @@ calls() { # <root>
   step "list everything" json B list --all --limit 0 --json
   for i in $(seq 1 55); do B create --silent --type task --priority 3 --title "bulk $i" --labels bulk >/dev/null 2>&1; done
   step "list past 50 rows, captured" count B list --json --label bulk --all
+  # count: every issue, closed and gates included; the groups are sorted by name.
+  step "count" json B count --json
+  step "count a label" json B count --json --label agentic-run
+  step "count two labels is AND" json B count --json --label agentic-run --label agentic-run:phase
+  step "count comma labels is AND" json B count --json --label agentic-run,agentic-run:phase
+  step "count a label nothing has" json B count --json --label agentic-run --label nope
+  step "count a status" json B count --json --status closed
+  step "count a status nothing has" json B count --json --status nonsense
+  step "count an empty status" json B count --json --status ""
+  step "count a type" json B count --json --type task
+  step "count the gates" json B count --json --type gate
+  step "count by status" json B count --by-status --json
+  step "count by priority" json B count --by-priority --json
+  step "count by type" json B count --by-type --json
+  step "count by label" json B count --by-label --json
+  step "count by status, one label" json B count --by-status --label agentic-run:phase --json
+  step "count by status, two labels" json B count --label agentic-run:run --label agentic-run:state:handed-off --by-status --json
+  step "count by label, one label" json B count --by-label --label agentic-run:phase --json
+  step "count by type, a status" json B count --by-type --status open --json
+  step "count by priority, a type" json B count --by-priority --type task --json
+  step "count by status, nothing matches" json B count --by-status --label nope --json
+  step "count by label, nothing matches" json B count --by-label --label nope --json
+  step "count by priority, nothing matches" json B count --by-priority --label nope --json
+  step "count by type, nothing matches" json B count --by-type --label nope --json
+  step "count by status=false" json B count --by-status=false --json
+  step "count by two groupings" json B count --by-status --by-type --json
+  step "count --status needs a value" rc B count --status
+  # --readonly: a global flag; reads pass, writes are refused whatever else is wrong with them.
+  step "readonly list" json B --readonly list --json --limit 1 --label agentic-run:run
+  step "readonly list, flag after -C" json bd --readonly -C "$R" list --json --limit 1 --label agentic-run:run
+  step "readonly list, flag last" json B list --json --limit 1 --label agentic-run:run --readonly
+  step "readonly list --limit 0 --all" json bd --readonly -C "$R" list --limit 0 --all --json --label agentic-run:phase
+  step "readonly show" json B --readonly show "$E" --json
+  step "readonly ready" json B --readonly ready --json --parent "$E" --label agentic-run:phase
+  step "readonly count" json B --readonly count --json
+  step "readonly count by status" json bd --readonly -C "$R" count --label agentic-run:run --by-status --json
+  step "readonly comments" json B --readonly comments "$T2" --json
+  step "readonly gate list" json B --readonly gate list --json
+  step "readonly=false list" rc B --readonly=false list --json --limit 1
+  step "readonly=maybe" rc B --readonly=maybe list --json
+  errstep "readonly=maybe says so" B --readonly=maybe list --json
+  step "readonly=0 then =true" rc B --readonly=0 --readonly=true create --silent --title never
+  step "readonly=true then =F, writes" rc B --readonly=true --readonly=F note "$E" "readonly=F wrote this"
+  errstep "readonly create" B --readonly create --silent --title never
+  errstep "readonly create --json" B --readonly create --json --title never
+  errstep "readonly update" B --readonly update "$T1" --status open
+  errstep "readonly update --json" B --readonly update "$T1" --json --status closed
+  errstep "readonly update, nothing to update" B --readonly update "$T1"
+  errstep "readonly close" B --readonly close "$T4"
+  errstep "readonly close --json" B --readonly close "$T4" --json
+  errstep "readonly delete" B --readonly delete "$T4"
+  errstep "readonly delete --force" B --readonly delete "$T4" --force
+  errstep "readonly delete --force --json" B --readonly delete "$T4" --force --json
+  errstep "readonly note" B --readonly note "$E" never
+  errstep "readonly note --json" B --readonly note "$E" --json never
+  errstep "readonly comments add" B --readonly comments add "$E" never
+  errstep "readonly gate create" B --readonly gate create --type human --blocks "$T4"
+  errstep "readonly gate create --json" B --readonly gate create --type human --blocks "$T4" --json
+  errstep "readonly gate resolve" B --readonly gate resolve "$G3"
+  errstep "readonly dep add" B --readonly dep add "$T4" "$E" --type related
+  errstep "readonly dep add --json" B --readonly dep add "$T4" "$E" --type related --json
+  errstep "readonly dep remove" B --readonly dep remove "$T1" "$T4"
+  errstep "readonly dep remove --json" B --readonly dep remove "$T1" "$T4" --json
+  errstep "readonly write on a missing id" B --readonly note arun-nope never
+  step "readonly close --json prints nothing on stdout" json B --readonly close "$T4" --json
+  step "readonly note --json prints nothing on stdout" json B --readonly note "$E" --json never
+  step "readonly gate create --json prints nothing on stdout" json B --readonly gate create --type human --blocks "$T4" --json
+  step "readonly audit record, without the env" rc B --readonly audit record --kind tier
+  step "readonly audit record, with it, is not blocked" rc env BD_AUDIT_ENABLED=1 bd --readonly -C "$R" audit record --kind tier --issue-id "$E"
+  step "count after every readonly refusal" json B count --json
+  step "the epic after them" json B show "$E" "$T1" "$T4" --json
 }
 
 # BEADS_DIR or BEADS_DB in the caller's env would point the real bd at a store of
@@ -286,7 +363,9 @@ VOLATILE = {"created_at", "updated_at", "closed_at", "started_at", "owner", "cre
 # bd does not specify a list's order, so these
 # are compared as sets.
 SORTED = {"list phases", "list by metadata", "list leaves gates out", "list without --all",
-          "list everything", "gate list", "gate list after", "list by a numeric and a boolean value"}
+          "list everything", "gate list", "gate list after", "list by a numeric and a boolean value",
+          "readonly list", "readonly list, flag after -C", "readonly list, flag last",
+          "readonly list --limit 0 --all", "readonly ready"}
 text = open(sys.argv[1]).read()
 ids = re.findall(r"^### id (\S+) (\S+)$", text, re.M)
 for name, ident in sorted(ids, key=lambda p: -len(p[1])):

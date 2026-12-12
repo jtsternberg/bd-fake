@@ -35,7 +35,7 @@ except ImportError:
     _json = None
 
 VERSION = "1.3.0 (bd-fake)"
-PACKAGE_VERSION = "0.2.0"  # package.json's; fake_test.sh holds them equal
+PACKAGE_VERSION = "0.2.1"  # package.json's; fake_test.sh holds them equal
 ACTOR = "bd-fake"
 OWNER = "bd-fake@example.invalid"
 STORE = ".bd-fake.json"
@@ -117,7 +117,18 @@ class Fail(Exception):
     """What bd itself would refuse: exit 1."""
 
 
+class CountError(Fail):
+    """bd prints count's own refusals as a JSON error on stdout under --json."""
+
+
+class ReadOnly(Fail):
+    """A write under --readonly. bd prints it as plain text on stderr, even under --json."""
+
+
 ARGV = sys.argv[1:]
+READONLY = False  # --readonly, the global flag: see split_global
+GO_TRUE = ("1", "t", "T", "TRUE", "true", "True")  # what Go's strconv.ParseBool takes
+GO_FALSE = ("0", "f", "F", "FALSE", "false", "False")
 
 
 def unsupported(why):
@@ -154,6 +165,8 @@ SPECS = {
     "dep add": {"json": "bool", "type": "str"},
     "dep remove": {"json": "bool"},
     "ready": {"json": "bool", "parent": "str", "label": "csv", "limit": "str"},
+    "count": {"json": "bool", "label": "csv", "status": "str", "type": "str", "by-status": "bool",
+              "by-priority": "bool", "by-type": "bool", "by-label": "bool"},
     "audit record": {"kind": "str", "issue-id": "str", "response": "str", "tool-name": "str"},
 }
 SUBVERBS = {"gate": ("create", "resolve", "list"), "dep": ("add", "remove"),
@@ -161,7 +174,8 @@ SUBVERBS = {"gate": ("create", "resolve", "list"), "dep": ("add", "remove"),
 
 
 def split_global(argv):
-    """-C/--directory and the guard's refusals, wherever they sit; the rest in order."""
+    """-C/--directory, --readonly and the guard's refusals, wherever they sit; the rest in order."""
+    global READONLY
     d, rest, i = None, [], 0
     while i < len(argv):
         a = argv[i]
@@ -177,6 +191,12 @@ def split_global(argv):
             deny("--db names a store by path, around the -C this guard checks")
         elif a == "--global":
             deny("--global is the shared server's database")
+        elif a == "--readonly" or a.startswith("--readonly="):
+            v = "true" if a == "--readonly" else a.split("=", 1)[1]
+            if v not in GO_TRUE + GO_FALSE:
+                raise Fail('invalid argument "%s" for "--readonly" flag: strconv.ParseBool: '
+                           'parsing "%s": invalid syntax' % (v, v))
+            READONLY = v in GO_TRUE
         elif a == "--version":
             rest.append("version")
         else:
@@ -364,15 +384,21 @@ def now():
 
 
 PREFLIGHT = False  # a verb run only to find its 97 refusals: see preflight()
+OP = ""  # the verb being run, as bd names it in its read-only refusal
 
 
 class Preflight(Exception):
     """A verb got past its 97 refusals."""
 
 
-def open_store(root, write):
+def open_store(root, write, gated=True):
+    """gated=False: a write bd's --readonly does not block (audit record)."""
     if not os.path.isfile(os.path.join(root, STORE)):
         deny("no beads store at %s" % root)
+    # After the 97 refusals, so a seam cannot answer a call on a root with no store; before
+    # PREFLIGHT's stop, so preflight sees bd's own error too, which a seam may answer.
+    if READONLY and write and gated:
+        raise ReadOnly("operation '%s' is not allowed in read-only mode" % OP)
     if PREFLIGHT:
         raise Preflight()
     return Store(root, write)
@@ -751,6 +777,8 @@ def v_update(root, o, p):
     keys = ("set-metadata", "unset-metadata", "append-notes", "status", "add-label",
             "remove-label", "set-labels")
     if not any(k in o for k in keys):
+        if READONLY:
+            open_store(root, True)  # bd refuses before it looks at the flags
         print("No updates specified")
         return
     st = open_store(root, True)
@@ -1073,12 +1101,41 @@ def v_ready(root, o, p):
     out_json([list_row(st, i) for i in rows])
 
 
+def v_count(root, o, p):
+    by = [k for k in ("by-status", "by-priority", "by-type", "by-label") if o.get(k)]
+    st = open_store(root, False)
+    if len(by) > 1:
+        raise CountError("only one --by-* flag can be specified")
+    want = set(o.get("label", []))
+    status, typ = o.get("status"), o.get("type")
+    # Every issue, closed and gates included: count has no default filter, unlike list.
+    rows = [i for i in st.issues.values()
+            if (not status or i["status"] == status) and (not typ or i["issue_type"] == typ)
+            and want <= set(i.get("labels", []))]
+    if not by:
+        out_reply({"count": len(rows)})
+        return
+    key = by[0]
+    tally = {}
+    for i in rows:
+        if key == "by-label":
+            groups = i.get("labels") or ["(no labels)"]
+        elif key == "by-priority":
+            groups = ["P%d" % i["priority"]]
+        else:
+            groups = [i["status"] if key == "by-status" else i["issue_type"]]
+        for g in groups:
+            tally[g] = tally.get(g, 0) + 1
+    out_reply({"groups": [{"count": tally[g], "group": g} for g in sorted(tally)],
+               "total": len(rows)})
+
+
 def v_audit_record(root, o, p):
     if os.environ.get("BD_AUDIT_ENABLED", "").lower() not in ("1", "true", "yes", "on"):
         raise Fail("audit JSONL sidecar is disabled; set audit.enabled=true or BD_AUDIT_ENABLED=1 to write interactions.jsonl")
     if not o.get("kind"):
         raise Fail("--kind is required")
-    st = open_store(root, True)
+    st = open_store(root, True, gated=False)
     t = time.time()
     e = {"id": "int-" + os.urandom(16).hex(), "kind": o["kind"],
          "created_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%06dZ" % int((t % 1) * 1e6),
@@ -1116,6 +1173,13 @@ def chk_ready(root, o, p):
         unsupported("ready without --json (bd's text formatter)")
 
 
+def chk_count(root, o, p):
+    if p:
+        unsupported("count with positional arguments")
+    if not o.get("json"):
+        unsupported("count without --json (bd's text formatter)")
+
+
 def chk_delete(root, o, p):
     if not p:
         return  # the verb's own "needs an issue id"
@@ -1147,7 +1211,8 @@ def chk_audit_record(root, o, p):
         unsupported("audit record with positional arguments")
 
 
-CHECKS = {"show": chk_show, "list": chk_list, "ready": chk_ready, "delete": chk_delete,
+CHECKS = {"show": chk_show, "list": chk_list, "ready": chk_ready, "count": chk_count,
+          "delete": chk_delete,
           "create": chk_create, "gate create": chk_gate_create, "gate list": chk_gate_list,
           "audit record": chk_audit_record}
 
@@ -1160,7 +1225,7 @@ VERBS = {
     "gate resolve": v_gate_resolve, "gate list": v_gate_list,
     "dep add": lambda r, o, p: v_dep(r, o, p, True),
     "dep remove": lambda r, o, p: v_dep(r, o, p, False),
-    "ready": v_ready, "audit record": v_audit_record,
+    "ready": v_ready, "count": v_count, "audit record": v_audit_record,
 }
 
 
@@ -1600,6 +1665,7 @@ CALL = {}
 
 
 def main():
+    global OP
     d, rest = split_global(ARGV)
     if rest[:1] == ["version"]:
         return v_version(None, {}, [])  # reads no store, so it needs no root
@@ -1611,6 +1677,7 @@ def main():
     if verb in SUBVERBS and args and args[0] in SUBVERBS[verb]:
         verb, args = "%s %s" % (verb, args[0]), args[1:]
     call = " ".join([verb] + args)
+    OP = {"comments add": "comment add"}.get(verb, verb)
     try:
         if verb in SUBVERBS and verb not in VERBS and verb != "comments":
             unsupported("'%s' needs one of: %s" % (verb, ", ".join(SUBVERBS[verb])))
@@ -1655,7 +1722,8 @@ def run():
         log_refusal(msg)
         return 64
     except Fail as e:
-        if CALL.get("json") and CALL.get("verb") in JSON_ERRORS:
+        if CALL.get("json") and not isinstance(e, ReadOnly) and (
+                CALL.get("verb") in JSON_ERRORS or isinstance(e, CountError)):
             out_json({"error": str(e), "schema_version": 1})
         else:
             sys.stderr.write("Error: %s\n" % e)

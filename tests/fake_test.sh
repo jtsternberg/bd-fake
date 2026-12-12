@@ -308,6 +308,139 @@ ID=$(BD_AUDIT_ENABLED=1 B audit record --kind tier --issue-id "$E2" --response s
 is "and appends one line to .beads/interactions.jsonl" "tier $E2 small agentic-run $ID" \
   "$(jq -r '"\(.kind) \(.issue_id) \(.response) \(.tool_name) \(.id)"' "$R/.beads/interactions.jsonl")"
 
+echo "== --readonly"
+fake_root "$T/ro"
+RO="$T/ro"
+BR() { bd -C "$RO" "$@"; }
+RA=$(BR create --silent --type task --title ro-a --labels a); RB=$(BR create --silent --type task --title ro-b)
+BR dep add "$RB" "$RA" >/dev/null
+sum() { cksum < "$RO/.bd-fake.json"; }
+BEFORE=$(sum)
+is "a read passes" "0" "$(BR --readonly list --json >/dev/null 2>&1; echo $?)"
+is "and prints what it prints without the flag" "$(BR list --json --limit 1)" "$(BR --readonly list --limit 1 --json)"
+is "the flag is valid after -C" "0" "$(bd -C "$RO" --readonly list --json >/dev/null 2>&1; echo $?)"
+is "and after the verb, where bd takes it" "0" "$(BR list --json --readonly >/dev/null 2>&1; echo $?)"
+is "twice is once" "0" "$(BR --readonly --readonly list --json >/dev/null 2>&1; echo $?)"
+for call in "show $RA --json" "ready --json" "info --json" "comments $RA --json" "gate list --json"; do
+  # shellcheck disable=SC2086 # call is split on purpose
+  BR --readonly $call >/dev/null 2>&1; is "--readonly $call reads" "0" "$?"
+done
+for call in "create --silent --title w" "create --json --title w" "update $RA --status in_progress" "update $RA --json --status closed"
+do
+  # shellcheck disable=SC2086
+  ERR=$(BR --readonly $call 2>&1 >"$T/ro.out"); RC=$?
+  verb=${call%% *}
+  is "--readonly $call is exit 1" "1" "$RC"
+  is "saying so, as bd words it" "Error: operation '$verb' is not allowed in read-only mode" "$ERR"
+  is "and prints nothing on stdout" "" "$(cat "$T/ro.out")"
+done
+for call in "close $RA" "close $RA --json" "delete $RA --force" "delete $RA" "delete $RA --force --json" "note $RA hi" "note $RA --json hi" \
+            "gate create --type human --blocks $RA" "gate create --type human --blocks $RA --json" "gate resolve $RA" \
+            "dep add $RA $RB --json" "dep remove $RB $RA" "dep remove $RB $RA --json" "update $RA"; do
+  # shellcheck disable=SC2086
+  ERR=$(BR --readonly $call 2>&1 >"$T/ro.out"); RC=$?
+  is "--readonly $call is exit 1" "1" "$RC"
+  is "with bd's message, never a JSON error on stdout" "" "$(cat "$T/ro.out")"
+  [[ "$ERR" == "Error: operation '"*"' is not allowed in read-only mode" ]]; check "and on stderr: $ERR" $? "$ERR"
+done
+is "comments add is bd's 'comment add'" "Error: operation 'comment add' is not allowed in read-only mode" \
+  "$(BR --readonly comments add "$RA" hi 2>&1)"
+is "none of them wrote anything" "$BEFORE" "$(sum)"
+BR --readonly=false create --silent --title w >/dev/null; is "--readonly=false writes" "0" "$?"
+BR --readonly=0 --readonly=true create --silent --title w >/dev/null 2>&1; is "the last --readonly wins, true" "1" "$?"
+BR --readonly=true --readonly=F create --silent --title w >/dev/null 2>&1; is "and false" "0" "$?"
+for v in 1 t T TRUE true True; do
+  BR --readonly=$v create --silent --title w >/dev/null 2>&1; is "--readonly=$v is true" "1" "$?"
+done
+ERR=$(BR --readonly=maybe list --json 2>&1 >/dev/null); is "--readonly=maybe is exit 1" "1" "$?"
+is "worded as bd words it" 'Error: invalid argument "maybe" for "--readonly" flag: strconv.ParseBool: parsing "maybe": invalid syntax' "$ERR"
+BR --readonly= list --json >/dev/null 2>&1; is "and so is an empty value" "1" "$?"
+BD_AUDIT_ENABLED=1 BR --readonly audit record --kind tier >/dev/null 2>&1; is "audit record is not a write bd blocks" "0" "$?"
+BR --readonly audit record --kind tier >/dev/null 2>&1; is "and is refused without the env, as ever" "1" "$?"
+mkdir -p "$T/ro-init"
+(cd "$T/ro-init" && bd --readonly init --quiet --prefix ri >/dev/null 2>&1); is "init is not blocked either" "0" "$?"
+BD_FAKE_REFUSAL_LOG="$T/ro-97.log" bd --readonly -C "$T/nostore" create --silent --title x >/dev/null 2>&1
+is "a write on a root with no store is still 97" "97" "$?"
+BD_FAKE_REFUSAL_LOG="$T/ro-64.log" BR --readonly frobnicate >/dev/null 2>&1; is "an unknown verb is still 64" "64" "$?"
+BD_FAKE_LOG="$T/ro.log" BR --readonly list --json >/dev/null
+is "BD_FAKE_LOG records the argv as given, --readonly in it" '["-C","'"$RO"'","--readonly","list","--json"]' "$(jq -c .argv "$T/ro.log")"
+(cd / && bd --readonly --version >/dev/null 2>&1); is "--readonly --version works outside the fence" "0" "$?"
+
+echo "== count"
+fake_root "$T/cnt"
+CR="$T/cnt"
+C() { bd -C "$CR" "$@"; }
+mk() { C create --silent "$@"; }
+CE=$(mk --type epic --priority 1 --title E --labels a,b)
+mk --type task --priority 2 --title T1 --labels a >/dev/null
+CT2=$(mk --type bug --priority 0 --title T2 --labels b,c); C close "$CT2" >/dev/null
+mk --type task --priority 2 --title T3 --labels a,b --status in_progress >/dev/null
+CA=$(mk --type bug --priority 0 --title A --labels x,y)
+mk --type task --priority 3 --title B --labels y,z --status blocked >/dev/null
+mk --type chore --priority 4 --title C >/dev/null
+mk --type feature --priority 1 --title D --labels x --status deferred >/dev/null
+CF=$(mk --type task --priority 2 --title F --labels x,y,z); C close "$CF" >/dev/null
+C gate create --type human --blocks "$CA" >/dev/null
+mk --parent "$CE" --title kid >/dev/null
+cnt() { C count "$@" 2>&1 | jq -c .; }
+is "count --json counts every issue, closed and gates included" '{"count":11,"schema_version":1}' "$(cnt --json)"
+is "--status filters on the stored status" '{"count":6,"schema_version":1}' "$(cnt --json --status open)"
+is "closed" '{"count":2,"schema_version":1}' "$(cnt --json --status closed)"
+is "a status nothing has is 0, not an error" '{"count":0,"schema_version":1}' "$(cnt --json --status nonsense)"
+is "an empty --status is no filter" '{"count":11,"schema_version":1}' "$(cnt --json --status '')"
+is "--status=blocked" '{"count":1,"schema_version":1}' "$(cnt --json --status=blocked)"
+is "--label" '{"count":3,"schema_version":1}' "$(cnt --json --label x)"
+is "--label twice is AND" '{"count":2,"schema_version":1}' "$(cnt --json --label x --label y)"
+is "--label x,y is AND too" '{"count":2,"schema_version":1}' "$(cnt --json --label x,y)"
+is "a label nothing has" '{"count":0,"schema_version":1}' "$(cnt --json --label x --label nope)"
+is "--label with --status" '{"count":1,"schema_version":1}' "$(cnt --json --label x --status closed)"
+is "--type" '{"count":5,"schema_version":1}' "$(cnt --json --type task)"
+is "a gate is a type like any other" '{"count":1,"schema_version":1}' "$(cnt --json --type gate)"
+is "--by-status: groups sorted by name, total the matching issues" \
+  '{"groups":[{"count":1,"group":"blocked"},{"count":2,"group":"closed"},{"count":1,"group":"deferred"},{"count":1,"group":"in_progress"},{"count":6,"group":"open"}],"schema_version":1,"total":11}' \
+  "$(cnt --json --by-status)"
+is "--by-priority names a group P<n>" \
+  '{"groups":[{"count":2,"group":"P0"},{"count":2,"group":"P1"},{"count":5,"group":"P2"},{"count":1,"group":"P3"},{"count":1,"group":"P4"}],"schema_version":1,"total":11}' \
+  "$(cnt --json --by-priority)"
+is "--by-type" \
+  '{"groups":[{"count":2,"group":"bug"},{"count":1,"group":"chore"},{"count":1,"group":"epic"},{"count":1,"group":"feature"},{"count":1,"group":"gate"},{"count":5,"group":"task"}],"schema_version":1,"total":11}' \
+  "$(cnt --json --by-type)"
+is "--by-label counts an issue under each of its labels, and the unlabeled under (no labels)" \
+  '{"groups":[{"count":2,"group":"(no labels)"},{"count":4,"group":"a"},{"count":4,"group":"b"},{"count":1,"group":"c"},{"count":3,"group":"x"},{"count":3,"group":"y"},{"count":2,"group":"z"}],"schema_version":1,"total":11}' \
+  "$(cnt --json --by-label)"
+is "a filter narrows the groups and the total" \
+  '{"groups":[{"count":1,"group":"closed"},{"count":1,"group":"deferred"},{"count":1,"group":"open"}],"schema_version":1,"total":3}' \
+  "$(cnt --json --by-status --label x)"
+is "--by-label --label x lists every label of the matches, x too" \
+  '{"groups":[{"count":3,"group":"x"},{"count":2,"group":"y"},{"count":1,"group":"z"}],"schema_version":1,"total":3}' \
+  "$(cnt --json --by-label --label x)"
+is "--by-status with --status keeps that status" '{"groups":[{"count":6,"group":"open"}],"schema_version":1,"total":6}' \
+  "$(cnt --json --by-status --status open)"
+for by in status priority type label; do
+  is "--by-$by with no match is an empty groups, not null" '{"groups":[],"schema_version":1,"total":0}' "$(cnt --json --by-$by --label nope)"
+done
+OUT=$(C count --by-status --by-type --json 2>/dev/null); RC=$?
+is "two --by-* flags is exit 1" "1" "$RC"
+is "with a JSON error on stdout" '{"error":"only one --by-* flag can be specified","schema_version":1}' "$(jq -c . <<<"$OUT")"
+is "--by-status=false is no grouping" '{"count":11,"schema_version":1}' "$(cnt --json --by-status=false)"
+is "--readonly count is a read" '{"count":11,"schema_version":1}' "$(bd --readonly -C "$CR" count --json | jq -c .)"
+is "the caller's own shape" '{"groups":[{"count":1,"group":"closed"},{"count":1,"group":"deferred"},{"count":1,"group":"open"}],"schema_version":1,"total":3}' \
+  "$(bd --readonly -C "$CR" count --label x --by-status --json | jq -c .)"
+C count --status >/dev/null 2>&1; is "--status needs a value, as bd says (exit 1)" "1" "$?"
+BADS=("--assignee a" "--no-assignee" "--by-assignee" "--priority 1" "--priority-min 1" "--label-any a" "--no-labels" "--title t" \
+           "--title-contains t" "--desc-contains t" "--notes-contains t" "--empty-description" "--id x" "--include-infra" \
+           "--created-after 2020-01-01" "--closed-before 2020-01-01" "--updated-after 2020-01-01" "-s open" "-l a" "-p 1" "-t task" "extra" \
+           "--bogus")
+for bad in "${BADS[@]}"; do
+  # shellcheck disable=SC2086
+  BD_FAKE_REFUSAL_LOG="$T/count64.log" C count --json $bad >/dev/null 2>&1; is "count $bad is refused, 64" "64" "$?"
+done
+BD_FAKE_REFUSAL_LOG="$T/count64.log" C count >/dev/null 2>&1; is "count without --json is refused (bd's text formatter), 64" "64" "$?"
+BD_FAKE_REFUSAL_LOG="$T/count64.log" C count --by-status >/dev/null 2>&1; is "so is --by-status without it" "64" "$?"
+is "every one of those is on the refusal log" "$((${#BADS[@]} + 2))" "$(wc -l < "$T/count64.log" | tr -d ' ')"
+BD_FAKE_REFUSAL_LOG="$T/count97.log" bd -C "$T/nostore" count --json >/dev/null 2>&1; is "count on a root with no store is 97" "97" "$?"
+is "count --json changes nothing" "true" "$(a=$(cksum < "$CR/.bd-fake.json"); C count --json --by-label >/dev/null; [[ $a == "$(cksum < "$CR/.bd-fake.json")" ]] && echo true)"
+
 echo "== a required contract cannot be skipped"
 # CI sets BD_FAKE_REQUIRE_CONTRACT=1, so a broken bd or dolt install fails the run
 # instead of passing it on the fake's own tests alone.
@@ -354,7 +487,8 @@ is "dumps and loads match json's, errors included" "same" "$OUT"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
   ID=$(B create --silent --type task --priority 2 --title "imports") || ID=
   for args in "info" "list --json" "show $ID --json" "update $ID --status in_progress --json" \
-              "comments add $ID hi --json" "gate list --json"; do
+              "comments add $ID hi --json" "gate list --json" "--readonly list --json" \
+              "--readonly count --json" "count --by-label --json"; do
     # shellcheck disable=SC2086 # args is split on purpose
     OUT=$(python3 -X importtime -IS "$BD_FAKE" -C "$R" $args 2>&1 >/dev/null | grep -E '\| +(re|json)$')
     is "bd $args imports neither json nor re" "" "$OUT"

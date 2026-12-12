@@ -274,6 +274,45 @@ is "each was logged as a refusal" "7" "$(wc -l < "$RL3" | tr -d ' ')"
 is "a seam still answers a call on a root with a store" "3" "$(S 'list => fail 3' list --json >/dev/null 2>&1; echo $?)"
 is "and one bd would answer 1 for stays a seam's" "3" "$(BD_FAKE_SEAMS='show => fail 3' bd -C "$T/empty" show --json >/dev/null 2>&1; echo $?)"
 
+echo "== count and --readonly are matched like any verb"
+B create --silent --title c1 --labels a >/dev/null
+is "count => fail" "7" "$(S 'count => fail 7 boom' count --json >/dev/null 2>&1; echo $?)"
+is "under --readonly too, which is no part of the call's text" "7" "$(S 'count => fail 7 boom' --readonly count --json >/dev/null 2>&1; echo $?)"
+is "count => reply is its answer" '{"count":99}' "$(S 'count => reply {"count":99}' count --json)"
+is "an argument pattern reaches count's flags" '{"x":1}' "$(S 'count *--by-status* => reply {"x":1}' count --label a --by-status --json)"
+is "and misses a count without them" "1" "$(S 'count *--by-status* => reply {"x":1}' count --label a --json | jq .count)"
+is "the caller's call: --readonly -C ROOT count --label L --by-status --json" '{"x":2}' \
+  "$(S 'count --label a --by-status --json => reply {"x":2}' --readonly count --label a --by-status --json)"
+is "list *--limit 1* fires on --readonly list --limit 1 --json" "9" "$(S 'list *--limit 1* => fail 9' --readonly list --limit 1 --json >/dev/null 2>&1; echo $?)"
+is "a flag after the verb is stripped from the text as well" "9" "$(S 'list --json => fail 9' list --json --readonly >/dev/null 2>&1; echo $?)"
+is "list *--limit 0 --all* fires on the other health call" "9" "$(S 'list *--limit 0 --all* => fail 9' --readonly list --limit 0 --all --json >/dev/null 2>&1; echo $?)"
+OUT=$(S 'count => sleep forever' count --json 2>&1 >/dev/null & p=$!; sleep 1; if kill -0 $p 2>/dev/null; then echo hung; kill $p; wait $p 2>/dev/null; else echo returned; fi)
+is "count => sleep forever hangs for a timeout to kill" "hung" "$OUT"
+S 'count => on 1 sleep forever' count --json >/dev/null 2>&1 & P1=$!; sleep 1
+is "on 1 hangs the first call" "alive" "$(kill -0 $P1 2>/dev/null && echo alive || echo gone)"; kill $P1 2>/dev/null; wait $P1 2>/dev/null
+is "and the second is answered" "$(B count --json | jq -c .)" "$(S 'count => on 1 sleep forever' count --json | jq -c .)"
+S "count => clock $T/clk 5" --readonly count --json >/dev/null; S "count => clock $T/clk 5" count --label a --json >/dev/null
+is "count => clock moves the clock once a call" "10" "$(cat "$T/clk")"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" S 'count => reply x' count --assignee bob --json >/dev/null 2>&1
+is "a seam does not answer a count flag bd-fake refuses" "64" "$?"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" S 'count => reply x' count >/dev/null 2>&1
+is "nor count without --json" "64" "$?"
+is "a rule on count's own flag is not dead, and misses a plain count" "0" "$(S 'count --by-status => fail 3' count --json >/dev/null 2>&1; echo $?)"
+is "count --label --by-status => fail is live" "3" "$(S 'count --label a --by-status => fail 3' count --label a --by-status --json >/dev/null 2>&1; echo $?)"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" S 'count --assignee bob => fail 3' count --json >/dev/null 2>&1
+is "a rule on a count flag bd-fake refuses is dead, 64" "64" "$?"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" S 'counts => fail 3' count --json >/dev/null 2>&1
+is "and 'counts' is no verb" "64" "$?"
+mkdir -p "$T/empty2"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" BD_FAKE_SEAMS='count => reply {}' bd --readonly -C "$T/empty2" count --json >/dev/null 2>&1
+is "a seam does not answer a count on a root with no store, 97" "97" "$?"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" BD_FAKE_SEAMS='create => reply {}' bd --readonly -C "$T/empty2" create --silent --title x >/dev/null 2>&1
+is "nor a --readonly write on one, 97 before bd's own refusal" "97" "$?"
+is "a seam answers a --readonly write on a root with a store, as it does bd's other own errors" "3" \
+  "$(S 'create => fail 3' --readonly create --silent --title x >/dev/null 2>&1; echo $?)"
+is "and with no seam that write is refused" "1" "$(S 'list => fail 3' --readonly create --silent --title x >/dev/null 2>&1; echo $?)"
+: > "$BD_FAKE_REFUSAL_LOG"
+
 echo "== no seams, no re or json import cost"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
   OUT=$(python3 -X importtime -IS "$BD_FAKE" -C "$R" list --json 2>&1 >/dev/null | grep -E '\| +(re|json|fnmatch|shlex)$')

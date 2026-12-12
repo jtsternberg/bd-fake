@@ -9,10 +9,10 @@ Requires `python3` (3.7+) at runtime. Stdlib only. macOS 12+ or Linux with coreu
 ## Install
 
 ```sh
-npm install -g github:jtsternberg/bd-fake#v0.2.0   # or: npm install -D github:jtsternberg/bd-fake#v0.2.0
+npm install -g github:jtsternberg/bd-fake#v0.2.1   # or: npm install -D github:jtsternberg/bd-fake#v0.2.1
 ```
 
-Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.0`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
+Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.1`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
 
 Pin a tag: a bare `github:jtsternberg/bd-fake` installs whatever `main` is. Either installer puts a `bd-fake` command in `node_modules/.bin/` or `vendor/bin/`.
 
@@ -54,7 +54,7 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 MATCHER => [on RANGE] ACTION
 ```
 
-**Matcher**: the verb (`list`, `gate create`) optionally followed by a pattern for the rest of the call, which is its arguments with `-C <dir>` removed, joined by single spaces. `*` matches anything; everything else is literal. Matching is on the text, so it depends on word order: `show --json` fires on `show --json x-1` but not on `show x-1 --json`; write `show *--json` to match both. `list` matches every `list`; `list *--limit 1` only a `list` that ends in `--limit 1`; `*` every call. `version` never matches: it reads no store.
+**Matcher**: the verb (`list`, `gate create`) optionally followed by a pattern for the rest of the call, which is its arguments with `-C <dir>` and `--readonly` removed, joined by single spaces. `*` matches anything; everything else is literal. Matching is on the text, so it depends on word order: `show --json` fires on `show --json x-1` but not on `show x-1 --json`; write `show *--json` to match both. `list` matches every `list`; `list *--limit 1` only a `list` that ends in `--limit 1`; `*` every call. `version` never matches: it reads no store.
 
 **`on RANGE`** limits a rule to the matcher's Nth calls, counted per matcher text, per root, in `<root>/.bd-fake.seams.json` (delete it to start over): `on 1`, `on 2-3`, `on 2-` (from the second), `on -2` (the first two). Several rules with the same matcher make a sequence.
 
@@ -75,6 +75,12 @@ Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but 
 BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 database is locked\n* => clock /tmp/clock 5' bd -C "$root" list --json
 ```
 
+## `--readonly` and `count`
+
+`--readonly` is bd's global flag, valid wherever `-C` is (before the verb, after it, `--readonly=false`; the last one wins; Go's `ParseBool` spellings, anything else exits 1). Reads pass. A write (`create`, `update`, `close`, `delete`, `note`, `comments add`, `gate create`, `gate resolve`, `dep add`, `dep remove`) exits **1** with `Error: operation '<verb>' is not allowed in read-only mode` on stderr (`comments add` is `comment add`), nothing on stdout even under `--json`, and nothing written. bd checks it before anything else about the call, so `update <id>` with nothing to update and `delete <id>` without `--force` are refused too. `init` and `audit record` are not blocked by bd, nor by the fake. The refusal is bd's own error: a seam may answer it, but a root with no store is still **97** first.
+
+`count` counts every issue in the store, closed and gates included (it has no default filter, unlike `list`). Plain: `{"count": N, "schema_version": 1}`. With one `--by-*` flag: `{"groups": [{"count": N, "group": G}, ...], "schema_version": 1, "total": N}`, groups sorted by name, `total` the matching issues (not the sum of the groups, since `--by-label` counts an issue under each label), `[]` when nothing matches. `--by-priority` names groups `P0`..`P4`; `--by-label` puts unlabeled issues under `(no labels)`. `--label` repeats or comma-separates and is AND; an empty `--status` or `--type` is no filter. Only `--json` is supported.
+
 ## Exit codes
 
 `0` success, `1` what bd itself would refuse (missing id, cycle, closing a blocked issue, …), **`64`** a verb or flag bd-fake does not implement, **`97`** a root outside `BD_FAKE_ALLOWED_ROOTS`, a directory with no store, or `init` over a real bd store, `141` broken pipe.
@@ -83,13 +89,13 @@ BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 databas
 
 Every flag below is accepted. **Contracted** means `tests/contract_test.sh` makes that call against a real bd 1.3.0 and requires the same exit code and, for JSON, the same output once ids and timestamps are normalized. Text output is compared only where the table says so; elsewhere it is close to bd's but not checked.
 
-Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all contracted). `--db` and `--global` are refused (97): both name a store around the root the fence checks.
+Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all contracted), and `--readonly` (see below). `--db` and `--global` are refused (97): both name a store around the root the fence checks.
 
 | Verb | Contracted | Accepted, not contracted |
 |---|---|---|
 | `init` | `--non-interactive --init-if-missing --skip-agents --skip-hooks --prefix --server --external --server-host --server-port --server-user --database` (exit code; the server flags are accepted and ignored) | `--quiet` |
 | `info` | text: has a `Database:` line. `--json`: its keys, `issue_count`, `schema_version` and `config`; `database_path` and `mode` are strings, but the fake's own (its JSON file, `"fake"`) | |
-| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.0`). |
+| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.1`). |
 | `create` | `--silent --json --no-inherit-labels --type --priority --title --description --parent --status --labels --metadata --deps`; `--json` wins over `--silent` | `--metadata @file`, `--deps blocks:<id>` (exit 64) |
 | `show <id>...` | `--json`, found, missing, and both | text (exit 64) |
 | `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal | the 50-row default on a terminal; text (exit 64) |
@@ -105,6 +111,7 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 | `dep add <a> <b>` | `--json --type`, and bd's refusals (missing id, self, cycle, parent, child, a link of another type) | |
 | `dep remove <a> <b>` | `--json`, nothing to remove, missing id | |
 | `ready` | `--json --parent --label`, `--limit N` | text (exit 64) |
+| `count` | `--json --label --status --type --by-status --by-priority --by-type --by-label`: the plain `{count}` and grouped `{groups, total}` shapes, `--readonly`, and two `--by-*` flags (exit 1, JSON error on stdout) | text, and every other flag of bd's (`--assignee`, `--priority`, the date filters, …) or a positional: exit 64 |
 | `audit record` | `--kind --issue-id --response --tool-name`, with and without `BD_AUDIT_ENABLED` | |
 
 Under `--json`, `close`, `note`, `comments add`, `dep add`, `dep remove` and `gate create` print a refusal as `{"error": ..., "schema_version": 1}` on stdout, as bd does; `update --json` puts its error object on stderr. Both are contracted.
@@ -113,6 +120,7 @@ The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.loc
 
 ## Changes
 
+- **0.2.1**: the `--readonly` global flag and `count`.
 - **0.2.0**: `BD_FAKE_SEAMS` (above) and `list --type`.
 
 ## Drift protection
