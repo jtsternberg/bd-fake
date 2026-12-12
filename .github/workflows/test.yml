@@ -65,6 +65,8 @@ jobs:
           "$RUNNER_TEMP/tools/dolt" version
           python3 --version
       - name: Test
+        # A hung call must fail the run in minutes, not hold the runner for 6 h.
+        timeout-minutes: 15
         env:
           BD_FAKE_REQUIRE_CONTRACT: "1"
         run: bash tests/run.sh
