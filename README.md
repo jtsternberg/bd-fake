@@ -54,21 +54,21 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 MATCHER => [on RANGE] ACTION
 ```
 
-**Matcher**: the verb (`list`, `gate create`) optionally followed by a pattern for the rest of the call, which is its arguments with `-C <dir>` removed, joined by single spaces. `*` matches anything; everything else is literal. `list` matches every `list`; `list *--limit 1` only a `list` that ends in `--limit 1`; `*` every call. `version` never matches: it reads no store.
+**Matcher**: the verb (`list`, `gate create`) optionally followed by a pattern for the rest of the call, which is its arguments with `-C <dir>` removed, joined by single spaces. `*` matches anything; everything else is literal. Matching is on the text, so it depends on word order: `show --json` fires on `show --json x-1` but not on `show x-1 --json`; write `show *--json` to match both. `list` matches every `list`; `list *--limit 1` only a `list` that ends in `--limit 1`; `*` every call. `version` never matches: it reads no store.
 
 **`on RANGE`** limits a rule to the matcher's Nth calls, counted per matcher text, per root, in `<root>/.bd-fake.seams.json` (delete it to start over): `on 1`, `on 2-3`, `on 2-` (from the second), `on -2` (the first two). Several rules with the same matcher make a sequence.
 
 | Action | Effect |
 |---|---|
 | `fail RC [TEXT]` | Exit `RC` (1–255), `TEXT` on stderr, nothing on stdout. `on 1 fail 1 …` is fail-once. |
-| `sleep SECONDS` / `sleep forever` | Wait, then go on. `forever` is a hang for a timeout to kill. |
+| `sleep SECONDS` / `sleep forever` | Wait, then go on (`SECONDS` up to 1e9). `forever` is a hang for a timeout to kill. |
 | `reply TEXT` | Print `TEXT` and exit 0, in place of the verb: a canned answer, or one step of a sequence. |
 | `clock FILE STEP` | Add `STEP` seconds (may be fractional or negative) to the number in `FILE` (absent is 0) and go on. The test reads `FILE`, or points the code under test's clock seam at it. Parallel calls each add once, even from several roots sharing one `FILE` (it is locked by `FILE.lock` beside it); a failed or hung call has already added its step. |
 | `run COMMAND` | Run `/bin/sh -c 'COMMAND "$@"'` with the call's arguments, in place of the verb; its stdout, stderr and exit code are the call's, and `BD_FAKE_ROOT` names the root. This is the way to answer a verb bd-fake does not implement (`gc`) or to do a side effect. |
 
 Every matching rule fires: sleeps and clocks first, then the first `fail`, `reply` or `run` ends the call.
 
-Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but `run` can answer it; `run` answers a refused call only when the verb is one bd-fake has no notion of (`gc`) and the matcher, with no `*`, is the whole call: `gc --skip-decay --force => run ./fake-gc` leaves `gc --other` refused, and no `run` rule rescues `show --limit 1` or `list --limt 5`. A malformed rule exits 64 and is logged to `BD_FAKE_REFUSAL_LOG`: so does one whose first word is no verb bd-fake has (`lsit`; `*` and patterns like `li*` pass), a `sleep` that is negative or not finite, a `clock` step or file that is not a finite number or cannot be written, and a corrupt `.bd-fake.seams.json`. A `reply` is not checked against bd's shape; the fixtures in the store are.
+Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but `run` can answer it; `run` answers a refused call only when the verb is one bd-fake has no notion of (`gc`) and the matcher, with no `*`, is the whole call: `gc --skip-decay --force => run ./fake-gc` leaves `gc --other` refused, and no `run` rule rescues `show --limit 1` or `list --limt 5`. Every refusal is checked before any seam applies, so a `reply`, `fail` or `sleep` never pre-empts `show` without `--json`, `list` with arguments, and the like. A malformed rule exits 64 and is logged to `BD_FAKE_REFUSAL_LOG`: so does one that can never fire, meaning a first word that is no verb bd-fake has (`lsit`; `*` and patterns like `li*` pass), a subverb it has not (`gate creat`), a `--flag` it refuses for that verb (`show --limit`), or a `run` rule on a verb it has not with a `*` in it (`gc* => run …`; `gc --force => run …` is the whole call, so `gc` alone matches only a bare `bd gc`), a `sleep` that is negative, not finite or above 1e9 (say `forever`), a `clock` step or file that is not a finite number or cannot be written, and a corrupt `.bd-fake.seams.json`. A `reply` is not checked against bd's shape; the fixtures in the store are.
 
 ```sh
 # a hang for a timeout test, then fail-once, then a clock that ticks 5 s a call

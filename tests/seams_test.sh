@@ -138,6 +138,49 @@ for case in 'show => run echo ran|show nope --limit 1' 'list => run echo ran|lis
 done
 : > "$BD_FAKE_REFUSAL_LOG"
 
+echo "== no seam answers a call a verb body refuses (64, logged)"
+B create --silent --title vis >/dev/null
+VID=$(B list --json | jq -r '.[0].id')
+RL2="$T/inverb.log"; : > "$RL2"
+for case in "show => reply {}|show $VID" "show => run echo ran|show $VID" "list => run echo hi|list foo --json" \
+            "* => fail 3|ready" "* => fail 3|list" "delete => reply ok|delete $VID x-2 --json" \
+            "delete => reply ok|delete $VID --json" "gate list => reply []|gate list" \
+            "ready => reply []|ready foo --json" "gate create => reply x|gate create foo --type gh:pr --blocks $VID" \
+            "audit record => reply x|audit record foo" "create => reply x|create t --deps blocks:$VID"; do
+  rule=${case%%|*}; call=${case#*|}
+  read -ra callv <<<"$call"
+  OUT=$(BD_FAKE_REFUSAL_LOG="$RL2" S "$rule" "${callv[@]}" 2>/dev/null); rc=$?
+  is "'$rule' on '$call' exits 64" "64" "$rc"
+  is "and prints nothing" "" "$OUT"
+done
+is "each was logged as a refusal" "12" "$(wc -l < "$RL2" | tr -d ' ')"
+is "a fault on a call that is not refused still fires" "3" "$(S '* => fail 3' ready --json >/dev/null 2>&1; echo $?)"
+B show nope >/dev/null 2>&1
+is "show of a missing id without --json is still bd's own 1" "1" "$?"
+
+echo "== a sleep too large for time.sleep is 64 at parse time"
+for v in 1e300 1000000001 1e10; do
+  BD_FAKE_REFUSAL_LOG="$T/bad.log" timeout 5 env BD_FAKE_SEAMS="list => sleep $v" bd -C "$R" list --json >/dev/null 2>&1
+  is "sleep $v exits 64" "64" "$?"
+done
+S 'list => sleep 0.01' list --json >/dev/null 2>&1
+is "a small sleep still runs" "0" "$?"
+
+echo "== a rule that can never fire is 64 at parse time"
+for bad in 'gate creat => fail 3' 'show --limit => fail 3' 'list --limt => fail 3' 'gate --json => fail 3' \
+           'dep nope => fail 3' 'gc* => run echo gc' 'gc * => run echo gc' 'gate create --bogus => fail 3' \
+           'gc* => fail 3' 'comments add --bogus => reply x'; do
+  BD_FAKE_REFUSAL_LOG="$T/bad.log" S "$bad" list --json >/dev/null 2>&1
+  is "'$bad' exits 64" "64" "$?"
+done
+for ok in 'show --json => reply {}' 'list *--limit 1 => fail 3' 'list --limit=1 => fail 3' 'gate create --type gh:pr => fail 3' \
+          'gate cre* => fail 3' 'comments add => fail 3' 'comments x-1 --json => fail 3' 'gc --force => run echo gc' 'g* => fail 3'; do
+  : > "$T/bad.log"
+  BD_FAKE_REFUSAL_LOG="$T/bad.log" S "$ok" list --json >/dev/null 2>&1
+  is "'$ok' is accepted" "" "$(cat "$T/bad.log")"
+done
+is "show --json fires on show --json x" "0" "$(S 'show --json => reply {}' show --json "$VID" >/dev/null 2>&1; echo $?)"
+
 echo "== a bad rule value is 64, never a traceback (exit 1 is bd's own refusal)"
 for bad in 'list => sleep -1' 'list => sleep inf' 'list => sleep nan' 'list => clock /tmp/x inf' \
            'list => clock /tmp/x nan' 'lsit => fail 3' 'foo bar => sleep 1'; do

@@ -648,8 +648,6 @@ def v_create(root, o, p):
             typ, target = "blocks", spec
         elif typ in ("depends-on", "blocked-by"):
             typ = "blocks"
-        elif typ == "blocks":
-            unsupported("--deps blocks:<id> (the reverse direction)")
         st.get(target)
         deps.append((target, typ))
     status = o.get("status", "open")
@@ -697,16 +695,10 @@ def v_show(root, o, p):
                       "hint": "some IDs may reference deleted/purged records with no trace left in the live database — try 'bd history <id>' to check",
                       "schema_version": 1})
         sys.exit(1)
-    if not o.get("json"):
-        unsupported("show without --json (bd's text formatter)")
     out_json(rows)
 
 
 def v_list(root, o, p):
-    if p:
-        unsupported("list with positional arguments")
-    if not o.get("json"):
-        unsupported("list without --json (bd's text formatter)")
     filters = metadata_filters(o.get("metadata-field"))
     # bd 1.3.0 applies its 50-row default only when stdout is a terminal (probed with
     # 60 issues piped: all 60).
@@ -825,11 +817,6 @@ def v_close(root, o, p):
 def v_delete(root, o, p):
     if not p:
         raise Fail("delete needs an issue id")
-    if o.get("json") and not o.get("force"):
-        # bd's preview counts the events it would drop, which the fake does not keep.
-        unsupported("delete --json without --force (bd's preview)")
-    if o.get("json") and len(p) > 1:
-        unsupported("delete --json with several ids (bd counts the events it dropped)")
     st = open_store(root, True)
     for ident in p:
         if ident not in st.issues:
@@ -925,8 +912,6 @@ def v_comments_add(root, o, p):
 
 
 def v_gate_create(root, o, p):
-    if p:
-        unsupported("gate create with positional arguments")
     typ, blocks = o.get("type"), o.get("blocks")
     if not typ or not blocks:
         raise Fail("gate create needs --type and --blocks")
@@ -973,8 +958,6 @@ def v_gate_resolve(root, o, p):
 
 
 def v_gate_list(root, o, p):
-    if not o.get("json"):
-        unsupported("gate list without --json (bd's text formatter)")
     st = open_store(root, False)
     rows = [i for i in st.issues.values() if i["issue_type"] == "gate" and i["status"] != "closed"]
     rows.sort(key=lambda i: i["seq"], reverse=True)
@@ -1062,10 +1045,6 @@ def descendants(st, ident):
 
 
 def v_ready(root, o, p):
-    if p:
-        unsupported("ready with positional arguments")
-    if not o.get("json"):
-        unsupported("ready without --json (bd's text formatter)")
     limit = int_flag(o.get("limit"), "limit", 100)
     st = open_store(root, False)
     scope = descendants(st, o["parent"]) if o.get("parent") else None
@@ -1084,8 +1063,6 @@ def v_ready(root, o, p):
 
 
 def v_audit_record(root, o, p):
-    if p:
-        unsupported("audit record with positional arguments")
     if os.environ.get("BD_AUDIT_ENABLED", "").lower() not in ("1", "true", "yes", "on"):
         raise Fail("audit JSONL sidecar is disabled; set audit.enabled=true or BD_AUDIT_ENABLED=1 to write interactions.jsonl")
     if not o.get("kind"):
@@ -1101,6 +1078,67 @@ def v_audit_record(root, o, p):
     with open(os.path.join(st.root, ".beads", "interactions.jsonl"), "a") as f:
         f.write(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n")
     print(e["id"])
+
+
+# What each verb refuses (64) for its flags and arguments, checked before any seam
+# applies so that no seam can answer a call bd-fake refuses. A check may not touch the
+# store, except show's: a missing id is bd's own "not found" (1), which it answers first.
+def chk_show(root, o, p):
+    if o.get("json") or not p:
+        return
+    st = open_store(root, False)
+    if any(i in st.issues for i in p):
+        unsupported("show without --json (bd's text formatter)")
+
+
+def chk_list(root, o, p):
+    if p:
+        unsupported("list with positional arguments")
+    if not o.get("json"):
+        unsupported("list without --json (bd's text formatter)")
+
+
+def chk_ready(root, o, p):
+    if p:
+        unsupported("ready with positional arguments")
+    if not o.get("json"):
+        unsupported("ready without --json (bd's text formatter)")
+
+
+def chk_delete(root, o, p):
+    if not p:
+        return  # the verb's own "needs an issue id"
+    if o.get("json") and not o.get("force"):
+        # bd's preview counts the events it would drop, which the fake does not keep.
+        unsupported("delete --json without --force (bd's preview)")
+    if o.get("json") and len(p) > 1:
+        unsupported("delete --json with several ids (bd counts the events it dropped)")
+
+
+def chk_create(root, o, p):
+    for spec in o.get("deps", []):
+        if spec.partition(":")[0] == "blocks" and ":" in spec:
+            unsupported("--deps blocks:<id> (the reverse direction)")
+
+
+def chk_gate_create(root, o, p):
+    if p:
+        unsupported("gate create with positional arguments")
+
+
+def chk_gate_list(root, o, p):
+    if not o.get("json"):
+        unsupported("gate list without --json (bd's text formatter)")
+
+
+def chk_audit_record(root, o, p):
+    if p:
+        unsupported("audit record with positional arguments")
+
+
+CHECKS = {"show": chk_show, "list": chk_list, "ready": chk_ready, "delete": chk_delete,
+          "create": chk_create, "gate create": chk_gate_create, "gate list": chk_gate_list,
+          "audit record": chk_audit_record}
 
 
 VERBS = {
@@ -1319,6 +1357,47 @@ def seam_range(text):
     return lo_n, hi_n
 
 
+def seam_dead(matcher, action, line):
+    """Refuse (64) a rule that provably never fires: a rule that never fires passes a test
+    for the wrong reason."""
+    def dead(why):
+        unsupported("BD_FAKE_SEAMS: %s, so this rule would never fire: '%s'" % (why, line))
+    words = matcher.split()
+    first = words[0]
+    if "*" in first:
+        # The call starts with the text before the first `*`: some verb must start so.
+        head = matcher.split("*")[0]
+        known = any(v.startswith(head) or (head.startswith(v) and head[len(v):len(v) + 1] in ("", " "))
+                    for v in list(VERBS) + list(SUBVERBS))
+    else:
+        known = first in VERBS or first in SUBVERBS
+    if not known:
+        if action != "run":
+            dead("'%s' is no verb bd-fake has" % first)
+        if "*" in matcher:
+            # A refused call is answered by a `run` rule only when its matcher is the whole call.
+            dead("a `run` rule on a verb bd-fake does not have matches the whole call, no `*`")
+        return
+    if "*" in first:
+        return
+    verb, rest = first, words[1:]
+    if first in SUBVERBS and first != "comments":
+        if not rest:
+            return
+        if "*" in rest[0]:
+            return
+        if rest[0] not in SUBVERBS[first]:
+            dead("'%s' is no '%s' subverb" % (rest[0], first))
+        verb, rest = "%s %s" % (first, rest[0]), rest[1:]
+    elif first == "comments" and rest[:1] == ["add"]:
+        verb, rest = "comments add", rest[1:]
+    for w in rest:
+        if w == "--":
+            break
+        if w.startswith("--") and "*" not in w and w[2:].partition("=")[0] not in SPECS[verb]:
+            dead("'%s' is a flag bd-fake refuses for '%s'" % (w, verb))
+
+
 def seam_rules():
     """The rules in BD_FAKE_SEAMS: (matcher, (lo, hi) or None, action, argument)."""
     text = os.environ.get("BD_FAKE_SEAMS")
@@ -1342,10 +1421,7 @@ def seam_rules():
             rhs = words[2]
         action, _, arg = rhs.partition(" ")
         arg = arg.strip() if action != "reply" else arg
-        first = matcher.split(None, 1)[0]
-        if action != "run" and "*" not in first and first not in VERBS and first not in SUBVERBS:
-            unsupported("BD_FAKE_SEAMS: '%s' is not a verb bd-fake has, so this rule would "
-                        "never fire: '%s'" % (first, line))
+        seam_dead(matcher, action, line)
         if action == "fail":
             rc, _, text_ = arg.partition(" ")
             if not rc.isdigit() or not 1 <= int(rc) <= 255:
@@ -1357,8 +1433,9 @@ def seam_rules():
                     arg = float(arg)
                 except ValueError:
                     arg = -1.0
-                if not 0 <= arg < float("inf"):  # false for nan too
-                    unsupported("BD_FAKE_SEAMS: sleep wants seconds or 'forever': '%s'" % line)
+                # time.sleep overflows somewhere past this; longer is `forever`.
+                if not 0 <= arg <= 1e9:  # false for nan too
+                    unsupported("BD_FAKE_SEAMS: sleep wants 0-1e9 seconds or 'forever': '%s'" % line)
         elif action == "clock":
             path, _, step = arg.rpartition(" ")
             try:
@@ -1503,6 +1580,8 @@ def main():
         if verb not in VERBS:
             unsupported("verb '%s'" % verb)
         opts, pos = parse(verb, args)
+        if verb in CHECKS:
+            CHECKS[verb](root, opts, pos)
     except Usage:
         # What bd-fake does not implement stays refused, unless a seam's `run` names the
         # call: the test's own command answers it.
