@@ -9,10 +9,10 @@ Requires `python3` (3.7+) at runtime. Stdlib only. macOS 12+ or Linux with coreu
 ## Install
 
 ```sh
-npm install -g github:jtsternberg/bd-fake#v0.2.1   # or: npm install -D github:jtsternberg/bd-fake#v0.2.1
+npm install -g github:jtsternberg/bd-fake#v0.2.2   # or: npm install -D github:jtsternberg/bd-fake#v0.2.2
 ```
 
-Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.1`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
+Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.2`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
 
 Pin a tag: a bare `github:jtsternberg/bd-fake` installs whatever `main` is. Either installer puts a `bd-fake` command in `node_modules/.bin/` or `vendor/bin/`.
 
@@ -43,6 +43,7 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 | `BD_FAKE_LOG` | When set, each call appends exactly one JSON line as it exits: `{"cwd": ..., "argv": [...], "exit": N}`, plus `"error"` on a refused (97) or unsupported (64) call. Tests assert exact command shape with it. |
 | `BD_FAKE_REFUSAL_LOG` | When set, each refused or unsupported call appends one text line here. A harness that fails a test on a non-empty file catches the call even when the caller swallowed the exit code. |
 | `BD_AUDIT_ENABLED` | As in bd: `audit record` is refused without it. |
+| `BD_FAKE_NOW` | Fake-only, not a bd variable. A fixed clock, `YYYY-MM-DDTHH:MM:SSZ` (nothing else: no fraction, no offset): every timestamp a call writes (`created_at`, `updated_at`, `closed_at`, `started_at`, comments, links) is this instead of the time. How a test gives `count`'s date filters issues of different ages: `BD_FAKE_NOW=2026-03-10T12:00:00Z bd create …`, then `close` at another value. A malformed value exits **64**, writing nothing. Empty is unset. |
 | `BD_FAKE_SEAMS` | Faults and a fake clock for the code under test: see [Seams](#seams). |
 | `BD_FAKE_REAL_BD` | For `--check-schema`: the real bd to read `bd schema` from, instead of the first `bd` on PATH that is not bd-fake. |
 
@@ -81,6 +82,8 @@ BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 databas
 
 `count` counts every issue in the store, closed and gates included (it has no default filter, unlike `list`). Plain: `{"count": N, "schema_version": 1}`. With one `--by-*` flag: `{"groups": [{"count": N, "group": G}, ...], "schema_version": 1, "total": N}`, groups sorted by name, `total` the matching issues (not the sum of the groups, since `--by-label` counts an issue under each label), `[]` when nothing matches. `--by-priority` names groups `P0`..`P4`; `--by-label` puts unlabeled issues under `(no labels)`. `--label` repeats or comma-separates and is AND; an empty `--status` or `--type` is no filter. Only `--json` is supported.
 
+`--created-after`, `--created-before`, `--closed-after` and `--closed-before` take a date and are ANDed with every other filter and with `--by-*`. Both ends are strict (`after` is `>`, `before` is `<`: an issue stamped exactly at the bound is out), compared in whole seconds with a fraction on the bound dropped, as bd does. `--closed-*` matches only issues that have a `closed_at`, so an open or reopened one never does. A repeated flag keeps the last; an empty value is no filter; a flag with no value exits 1. A value is **`YYYY-MM-DD`**, read as midnight in the caller's local time zone (`TZ`), or **RFC3339** (`2026-03-11T12:00:00Z`, `…-05:00`, `…+00:00`, `.5` fractions; `T` and `Z` upper case, as Go reads them). Anything else exits **64**, including values bd takes: its parser also reads `+6h`, `tomorrow`, `2026-03-11T12:00:00` and `2026-03-11 12:00:00` (local time), and natural language. `--updated-after` and `--updated-before` stay refused.
+
 ## Exit codes
 
 `0` success, `1` what bd itself would refuse (missing id, cycle, closing a blocked issue, …), **`64`** a verb or flag bd-fake does not implement, **`97`** a root outside `BD_FAKE_ALLOWED_ROOTS`, a directory with no store, or `init` over a real bd store, `141` broken pipe.
@@ -95,7 +98,7 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 |---|---|---|
 | `init` | `--non-interactive --init-if-missing --skip-agents --skip-hooks --prefix --server --external --server-host --server-port --server-user --database` (exit code; the server flags are accepted and ignored) | `--quiet` |
 | `info` | text: has a `Database:` line. `--json`: its keys, `issue_count`, `schema_version` and `config`; `database_path` and `mode` are strings, but the fake's own (its JSON file, `"fake"`) | |
-| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.1`). |
+| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.2`). |
 | `create` | `--silent --json --no-inherit-labels --type --priority --title --description --parent --status --labels --metadata --deps`; `--json` wins over `--silent` | `--metadata @file`, `--deps blocks:<id>` (exit 64) |
 | `show <id>...` | `--json`, found, missing, and both | text (exit 64) |
 | `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal | the 50-row default on a terminal; text (exit 64) |
@@ -111,7 +114,7 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 | `dep add <a> <b>` | `--json --type`, and bd's refusals (missing id, self, cycle, parent, child, a link of another type) | |
 | `dep remove <a> <b>` | `--json`, nothing to remove, missing id | |
 | `ready` | `--json --parent --label`, `--limit N` | text (exit 64) |
-| `count` | `--json --label --status --type --by-status --by-priority --by-type --by-label`: the plain `{count}` and grouped `{groups, total}` shapes, `--readonly`, and two `--by-*` flags (exit 1, JSON error on stdout) | text, and every other flag of bd's (`--assignee`, `--priority`, the date filters, …) or a positional: exit 64 |
+| `count` | `--json --label --status --type --by-status --by-priority --by-type --by-label --created-after --created-before --closed-after --closed-before`: the plain `{count}` and grouped `{groups, total}` shapes, `--readonly`, and two `--by-*` flags (exit 1, JSON error on stdout); dates as `YYYY-MM-DD` or RFC3339, strict bounds, a bare date in the local zone | text, a date in any other form, and every other flag of bd's (`--assignee`, `--priority`, `--updated-*`, …) or a positional: exit 64 |
 | `audit record` | `--kind --issue-id --response --tool-name`, with and without `BD_AUDIT_ENABLED` | |
 
 Under `--json`, `close`, `note`, `comments add`, `dep add`, `dep remove` and `gate create` print a refusal as `{"error": ..., "schema_version": 1}` on stdout, as bd does; `update --json` puts its error object on stderr. Both are contracted.
@@ -120,6 +123,7 @@ The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.loc
 
 ## Changes
 
+- **0.2.2**: `count --created-after --created-before --closed-after --closed-before`, and `BD_FAKE_NOW` to stamp issues with chosen times.
 - **0.2.1**: the `--readonly` global flag, read-only mode from `BD_READONLY` and `.beads/config.yaml`, and `count`.
 - **0.2.0**: `BD_FAKE_SEAMS` (above) and `list --type`.
 
@@ -134,6 +138,10 @@ Differences from bd 1.3.0 left alone, found by review and not worth the code:
 - An indented `readonly:` is ignored by the fake. bd reads it as top-level when it is the only entry in the file, as it is in a freshly initialised `config.yaml`, which is all comments.
 - The `readonly:` value in `config.yaml` is an allowlist. On: `1 t T TRUE true True`. Off: `0 f F FALSE false False` and the strings bd was shown to allow a write for (`maybe yes Yes no n off on y null Null NULL ~ [true] true#c`, quoted `""` and `"2"`). Anything else exits 64 on every call, reads included, and is logged as unsupported: an empty value (a bare `readonly:` is null in bd, and `readonly:` with the value on the next line is its value), any other number (bd reads nonzero ones as on, `.inf` and `.nan` too, and `0.0` `00` `-0` as off), a tag, anchor, alias, block scalar, any other string, and a double-quoted value with an escape (`"\x31"` is on in bd).
 - A `readonly:` the fake does not see at all, and so lets a write through where bd refuses: a flow mapping (`{readonly: true}`), a complex key (`? readonly` then `: true`), a tagged key (`!!str readonly: true`). A plain value continued on the next indented line (`readonly: t` then `  rue`) is read by the fake as its first line only; bd joins the lines.
+
+- A date `count` refuses (64) that bd answers or rejects, and what bd says to a value it rejects: exit 1, `{"error": "parsing --created-after: cannot parse time expression: \"nonsense\" (examples: +6h, tomorrow, 2025-01-15)", "schema_version": 1}` on stdout, nothing on stderr. The fake does not tell bd's natural-language layer's hits from its misses (`2026-13-01` and `12/11/2026` are dates to bd, `20261212` and `2026-12` are not), so it refuses both and no bad-date case is contracted. With two `--by-*` flags and a bad date, bd gives the `--by-*` error (exit 1) and the fake refuses the date (64).
+- A bare date at a local midnight a zone skips (a spring-forward gap at 00:00): the fake takes the C library's answer, bd Go's.
+- A store's `created_at` or `closed_at` that is not RFC3339 (a hand-edited one) exits 64 when a date filter reads it.
 
 ## Drift protection
 

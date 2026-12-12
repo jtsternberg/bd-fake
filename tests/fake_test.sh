@@ -512,7 +512,8 @@ is "the caller's own shape" '{"groups":[{"count":1,"group":"closed"},{"count":1,
 C count --status >/dev/null 2>&1; is "--status needs a value, as bd says (exit 1)" "1" "$?"
 BADS=("--assignee a" "--no-assignee" "--by-assignee" "--priority 1" "--priority-min 1" "--label-any a" "--no-labels" "--title t" \
            "--title-contains t" "--desc-contains t" "--notes-contains t" "--empty-description" "--id x" "--include-infra" \
-           "--created-after 2020-01-01" "--closed-before 2020-01-01" "--updated-after 2020-01-01" "-s open" "-l a" "-p 1" "-t task" "extra" \
+           "--updated-after 2020-01-01" "--updated-before 2020-01-01" "--created-after +6h" "--created-before nonsense" "--closed-after 2026-02-30" \
+           "--closed-before 2026-03-11T12:00:00" "--created-after 20260311" "-s open" "-l a" "-p 1" "-t task" "extra" \
            "--bogus")
 for bad in "${BADS[@]}"; do
   # shellcheck disable=SC2086
@@ -523,6 +524,76 @@ BD_FAKE_REFUSAL_LOG="$T/count64.log" C count --by-status >/dev/null 2>&1; is "so
 is "every one of those is on the refusal log" "$((${#BADS[@]} + 2))" "$(wc -l < "$T/count64.log" | tr -d ' ')"
 BD_FAKE_REFUSAL_LOG="$T/count97.log" bd -C "$T/nostore" count --json >/dev/null 2>&1; is "count on a root with no store is 97" "97" "$?"
 is "count --json changes nothing" "true" "$(a=$(cksum < "$CR/.bd-fake.json"); C count --json --by-label >/dev/null; [[ $a == "$(cksum < "$CR/.bd-fake.json")" ]] && echo true)"
+
+echo "== count date filters"
+# BD_FAKE_NOW is the fake's own clock (not bd's): the stamp on everything written while it is set.
+fake_root "$T/dts"
+DR="$T/dts"
+D() { bd -C "$DR" "$@"; }
+at() { local t="$1"; shift; BD_FAKE_NOW="$t" D "$@"; }
+DA=$(at 2026-03-10T12:00:00Z create --silent --title A --labels x)
+DB=$(at 2026-03-11T12:00:00Z create --silent --title B --labels x,y)
+DC=$(at 2026-03-12T12:00:00Z create --silent --title C --labels y)
+DD=$(at 2026-03-13T12:00:00Z create --silent --title D)
+at 2026-03-12T12:00:00Z close "$DB" >/dev/null
+at 2026-03-14T12:00:00Z close "$DC" >/dev/null
+is "BD_FAKE_NOW stamps created_at and closed_at" "2026-03-11T12:00:00Z 2026-03-12T12:00:00Z" \
+  "$(D show "$DB" --json | jq -r '.[0] | "\(.created_at) \(.closed_at)"')"
+is "and updated_at" "2026-03-14T12:00:00Z" "$(D show "$DC" --json | jq -r '.[0].updated_at')"
+dc() { D count --json "$@" 2>&1 | jq -c '.count // .groups // .error'; }
+is "--created-after is strict: an issue created at the bound is out" "3" "$(dc --created-after 2026-03-10T12:00:00Z)"
+is "one second earlier it is in" "4" "$(dc --created-after 2026-03-10T11:59:59Z)"
+is "--created-before is strict too" "1" "$(dc --created-before 2026-03-11T12:00:00Z)"
+is "one second later it is in" "2" "$(dc --created-before 2026-03-11T12:00:01Z)"
+is "--closed-after: only closed issues, strictly after" "1" "$(dc --closed-after 2026-03-12T12:00:00Z)"
+is "--closed-after earlier takes both" "2" "$(dc --closed-after 2026-03-12T11:59:59Z)"
+is "--closed-before is strict" "0" "$(dc --closed-before 2026-03-12T12:00:00Z)"
+is "--closed-before takes the earlier one" "1" "$(dc --closed-before 2026-03-12T12:00:01Z)"
+is "a never-closed issue is outside any closed bound" "0" "$(dc --closed-before 2999-01-01 --label x --status open)"
+D update "$DB" --status open >/dev/null
+is "reopening clears closed_at, so it leaves --closed-after" "1" "$(dc --closed-after 2000-01-01)"
+at 2026-03-12T12:00:00Z close "$DB" >/dev/null
+is "the two bounds of one field are a window" "2" "$(dc --created-after 2026-03-10T12:00:00Z --created-before 2026-03-13T12:00:00Z)"
+is "an empty window is 0, not an error" "0" "$(dc --created-after 2999-01-01 --created-before 2000-01-01)"
+is "created and closed bounds are AND" "1" "$(dc --created-after 2026-03-10T12:00:00Z --closed-before 2026-03-13T12:00:00Z)"
+is "with --label" "1" "$(dc --created-after 2026-03-10T12:00:00Z --label y --label x)"
+is "with --status" "1" "$(dc --created-after 2026-03-10T12:00:00Z --status closed --closed-before 2026-03-13T00:00:00Z)"
+is "with --by-status" '[{"count":1,"group":"closed"},{"count":1,"group":"open"}]' "$(dc --created-after 2026-03-11T12:00:00Z --by-status --created-before 2026-03-14T00:00:00Z)"
+is "--by-status after --closed-after counts the closed" '[{"count":2,"group":"closed"}]' "$(dc --closed-after 2026-03-01 --by-status)"
+is "--by-label keeps the filter" '[{"count":1,"group":"x"},{"count":1,"group":"y"}]' "$(dc --created-before 2026-03-12T12:00:00Z --created-after 2026-03-10T12:00:00Z --by-label)"
+is "--by-status with nothing matching is an empty groups" '[]' "$(dc --closed-after 2999-01-01 --by-status)"
+is "the last of a repeated flag wins" "0" "$(dc --created-after 2000-01-01 --created-after 2999-01-01)"
+is "--flag=value" "4" "$(dc --created-after=2000-01-01)"
+is "an empty value is no filter" "4" "$(dc --created-after '' --closed-before '')"
+is "a fraction on the bound is dropped, as bd drops it" "0" "$(dc --created-before 2026-03-10T12:00:00.5Z)"
+is "and --created-after with one" "3" "$(dc --created-after 2026-03-10T12:00:00.999Z)"
+is "an offset is the instant it names" "1" "$(dc --created-before 2026-03-11T07:00:00-05:00)"
+is "equal instant, offset form: strict" "3" "$(dc --created-after 2026-03-10T07:00:00-05:00)"
+is "+00:00 and -00:00 are Z" "3 3" "$(dc --created-after 2026-03-10T12:00:00+00:00) $(dc --created-after 2026-03-10T12:00:00-00:00)"
+# A bare date is the start of that day in the caller's time zone, as bd reads it.
+is "bare date, UTC: 2026-03-11 starts at 00:00Z" "3 1" "$(TZ=UTC dc --created-after 2026-03-11) $(TZ=UTC dc --created-before 2026-03-11)"
+is "bare date, UTC+14: starts at 10:00Z the day before" "4 0" "$(TZ=Pacific/Kiritimati dc --created-after 2026-03-11) $(TZ=Pacific/Kiritimati dc --created-before 2026-03-11)"
+is "bare date, UTC-11: starts at 11:00Z" "3 1" "$(TZ=Pacific/Pago_Pago dc --created-after 2026-03-11) $(TZ=Pacific/Pago_Pago dc --created-before 2026-03-11)"
+is "--readonly count takes them too" "3" "$(bd --readonly -C "$DR" count --json --created-after 2026-03-10T12:00:00Z | jq -r .count)"
+is "two --by-* flags is still bd's exit 1 with a date flag" "1" "$(D count --json --by-status --by-type --created-after 2000-01-01 >/dev/null 2>&1; echo $?)"
+D count --json --created-after >/dev/null 2>&1; is "a date flag with no value is exit 1, as in bd" "1" "$?"
+for bad in nonsense +6h -1d tomorrow 20260311 2026-03 2026-02-30 2026-13-01 2026-03-11T12:00 2026-03-11T12:00:00 "2026-03-11 12:00:00" \
+           2026-03-11t12:00:00z 2026-03-11T12:00:00+0000 2026-03-11T12:00:00+05 2026-03-11T24:00:00Z 2026-03-11T23:59:60Z 12/11/2026 " 2026-03-11"; do
+  BD_FAKE_REFUSAL_LOG="$T/dts64.log" D count --json --created-after "$bad" >/dev/null 2>&1
+  is "--created-after '$bad' is refused, 64" "64" "$?"
+done
+is "every one of those is on the refusal log" "18" "$(wc -l < "$T/dts64.log" | tr -d ' ')"
+for f in created-before closed-after closed-before; do
+  BD_FAKE_REFUSAL_LOG="$T/dts64b.log" D count --json "--$f" nonsense >/dev/null 2>&1; is "--$f nonsense is refused, 64" "64" "$?"
+done
+BD_FAKE_REFUSAL_LOG="$T/dts64c.log" D count --created-after 2000-01-01 >/dev/null 2>&1; is "a date flag does not make text output supported" "64" "$?"
+for bad in 2026-03-11 2026-03-11T12:00:00 2026-03-11T12:00:00.5Z 2026-03-11T12:00:00+00:00 nonsense; do
+  BD_FAKE_REFUSAL_LOG="$T/now64.log" BD_FAKE_NOW="$bad" D create --silent --title never >/dev/null 2>&1
+  is "BD_FAKE_NOW=$bad is refused, 64" "64" "$?"
+done
+is "and wrote nothing" "4" "$(D count --json | jq -r .count)"
+is "BD_FAKE_NOW empty is the clock" "true" "$(BD_FAKE_NOW= D create --silent --title now >/dev/null && D list --json --all | jq -r '[.[] | select(.title=="now")][0].created_at | startswith("2026-03") | not')"
+is "count changes nothing" "true" "$(a=$(cksum < "$DR/.bd-fake.json"); D count --json --created-after 2000-01-01 --by-label >/dev/null; [[ $a == "$(cksum < "$DR/.bd-fake.json")" ]] && echo true)"
 
 echo "== a required contract cannot be skipped"
 # CI sets BD_FAKE_REQUIRE_CONTRACT=1, so a broken bd or dolt install fails the run

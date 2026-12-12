@@ -14,6 +14,8 @@ Environment:
   BD_FAKE_LOG            when set, each call appends one JSON line as it exits: its
                          argv, cwd and exit code, and "error" on a refused (97) or
                          unsupported (64) call.
+  BD_FAKE_NOW            a fixed clock, YYYY-MM-DDTHH:MM:SSZ: every timestamp the fake
+                         writes is this instead of the time. Not a bd variable.
   BD_FAKE_REFUSAL_LOG    when set, each refused or unsupported call is appended to it as
                          one text line, so a harness can fail a case on a non-empty file
                          even when the caller swallowed the exit code.
@@ -35,7 +37,7 @@ except ImportError:
     _json = None
 
 VERSION = "1.3.0 (bd-fake)"
-PACKAGE_VERSION = "0.2.1"  # package.json's; fake_test.sh holds them equal
+PACKAGE_VERSION = "0.2.2"  # package.json's; fake_test.sh holds them equal
 ACTOR = "bd-fake"
 OWNER = "bd-fake@example.invalid"
 STORE = ".bd-fake.json"
@@ -172,7 +174,9 @@ SPECS = {
     "dep remove": {"json": "bool"},
     "ready": {"json": "bool", "parent": "str", "label": "csv", "limit": "str"},
     "count": {"json": "bool", "label": "csv", "status": "str", "type": "str", "by-status": "bool",
-              "by-priority": "bool", "by-type": "bool", "by-label": "bool"},
+              "by-priority": "bool", "by-type": "bool", "by-label": "bool",
+              "created-after": "str", "created-before": "str", "closed-after": "str",
+              "closed-before": "str"},
     "audit record": {"kind": "str", "issue-id": "str", "response": "str", "tool-name": "str"},
 }
 SUBVERBS = {"gate": ("create", "resolve", "list"), "dep": ("add", "remove"),
@@ -432,7 +436,60 @@ def resolve(st, ident):
 
 
 def now():
+    fixed = os.environ.get("BD_FAKE_NOW")
+    if fixed:
+        # Exactly the shape the fake writes: a fraction or an offset would not round-trip.
+        if len(fixed) != 20 or fixed[-1] != "Z" or parse_when(fixed) is None:
+            unsupported("BD_FAKE_NOW=%s: want YYYY-MM-DDTHH:MM:SSZ" % fixed)
+        return fixed
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _digits(s, a, b):
+    t = s[a:b]
+    return int(t) if len(t) == b - a and t.isascii() and t.isdigit() else None
+
+
+def parse_when(s):
+    """Whole seconds since the epoch for what bd reads as a date: YYYY-MM-DD (midnight in the
+    local zone) or RFC3339 as Go's time.Parse takes it (T and Z upper case, a fraction dropped,
+    an offset as +hh:mm). None for anything else, bd's other layers (durations, zone-less
+    datetimes, natural language) included."""
+    y, mo, d = _digits(s, 0, 4), _digits(s, 5, 7), _digits(s, 8, 10)
+    if None in (y, mo, d) or s[4:5] != "-" or s[7:8] != "-" or not 1 <= mo <= 12:
+        return None
+    if not 1 <= d <= (29 if mo == 2 and y % 4 == 0 and (y % 100 or y % 400 == 0)
+                      else (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[mo - 1]):
+        return None
+    if len(s) == 10:
+        try:
+            return int(time.mktime((y, mo, d, 0, 0, 0, 0, 0, -1)))
+        except (OverflowError, ValueError, OSError):
+            return None
+    h, mi, sec = _digits(s, 11, 13), _digits(s, 14, 16), _digits(s, 17, 19)
+    if (s[10:11] != "T" or s[13:14] != ":" or s[16:17] != ":" or None in (h, mi, sec)
+            or h > 23 or mi > 59 or sec > 59):
+        return None
+    zone = s[19:]
+    if zone[:1] == ".":
+        n = 1
+        while zone[n:n + 1].isascii() and zone[n:n + 1].isdigit():
+            n += 1
+        zone = zone[n:] if n > 1 else "?"
+    if zone == "Z":
+        off = 0
+    elif len(zone) == 6 and zone[0] in "+-" and zone[3] == ":":
+        oh, om = _digits(zone, 1, 3), _digits(zone, 4, 6)
+        if oh is None or om is None or oh > 23 or om > 59:
+            return None
+        off = (oh * 3600 + om * 60) * (1 if zone[0] == "+" else -1)
+    else:
+        return None
+    yy = y - (mo <= 2)  # days from civil, Hinnant's algorithm
+    era, yoe = yy // 400, yy % 400
+    doy = (153 * (mo + (-3 if mo > 2 else 9)) + 2) // 5 + d - 1
+    days = era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+    return days * 86400 + h * 3600 + mi * 60 + sec - off
 
 
 PREFLIGHT = False  # a verb run only to find its 97 refusals: see preflight()
@@ -1153,6 +1210,37 @@ def v_ready(root, o, p):
     out_json([list_row(st, i) for i in rows])
 
 
+COUNT_DATES = (("created-after", "created_at", True), ("created-before", "created_at", False),
+               ("closed-after", "closed_at", True), ("closed-before", "closed_at", False))
+
+
+def count_bounds(o):
+    """[(issue field, is an after-bound, epoch second)] for the date flags given; an empty one is none."""
+    bounds = []
+    for flag, field, after in COUNT_DATES:
+        if o.get(flag):
+            t = parse_when(o[flag])
+            if t is None:
+                unsupported("count --%s %s: bd-fake reads YYYY-MM-DD and RFC3339 only; bd also takes "
+                            "durations, zone-less datetimes and natural language" % (flag, o[flag]))
+            bounds.append((field, after, t))
+    return bounds
+
+
+def in_bounds(i, bounds):
+    # Strict both ways, and a never-closed issue is outside every closed bound.
+    for field, after, t in bounds:
+        v = i.get(field)
+        if not v:
+            return False
+        s = parse_when(v)
+        if s is None:
+            unsupported("count: %s has %s '%s', which the fake cannot read" % (i["id"], field, v))
+        if s <= t if after else s >= t:
+            return False
+    return True
+
+
 def v_count(root, o, p):
     by = [k for k in ("by-status", "by-priority", "by-type", "by-label") if o.get(k)]
     st = open_store(root, False)
@@ -1160,10 +1248,11 @@ def v_count(root, o, p):
         raise CountError("only one --by-* flag can be specified")
     want = set(o.get("label", []))
     status, typ = o.get("status"), o.get("type")
+    bounds = count_bounds(o)
     # Every issue, closed and gates included: count has no default filter, unlike list.
     rows = [i for i in st.issues.values()
             if (not status or i["status"] == status) and (not typ or i["issue_type"] == typ)
-            and want <= set(i.get("labels", []))]
+            and want <= set(i.get("labels", [])) and in_bounds(i, bounds)]
     if not by:
         out_reply({"count": len(rows)})
         return
@@ -1230,6 +1319,7 @@ def chk_count(root, o, p):
         unsupported("count with positional arguments")
     if not o.get("json"):
         unsupported("count without --json (bd's text formatter)")
+    count_bounds(o)
 
 
 def chk_delete(root, o, p):

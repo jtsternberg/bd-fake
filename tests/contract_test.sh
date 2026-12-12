@@ -300,6 +300,70 @@ calls() { # <root>
   step "count by status=false" json B count --by-status=false --json
   step "count by two groupings" json B count --by-status --by-type --json
   step "count --status needs a value" rc B count --status
+  # count's date filters. A bound is strict on both sides (after is >, before is <), compared
+  # at whole seconds (a fraction on the bound is dropped), and a bare date is local midnight.
+  # The clocks here are the real ones, so the bounds are read off the issues: the same
+  # offsets from each side's own created_at and closed_at. A label of their own isolates them.
+  DB=$(B create --silent --title "dated, then closed" --labels dated,dated:b 2>/dev/null)
+  echo "### id DB $DB"
+  DO=$(B create --silent --title "dated, left open" --labels dated 2>/dev/null)
+  echo "### id DO $DO"
+  step "close the dated one" rc B close "$DB"
+  CAT=$(B show "$DB" --json | jq -r '.[0].created_at'); XAT=$(B show "$DB" --json | jq -r '.[0].closed_at')
+  at() { python3 -I -c 'import sys, datetime as d
+t = d.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ") + d.timedelta(seconds=int(sys.argv[2]))
+print(t.strftime("%Y-%m-%dT%H:%M:%S") + sys.argv[3])' "$1" "$2" "${3:-Z}"; }
+  for off in -1 0 1; do
+    step "count created-after $off" json B count --json --label dated:b --created-after "$(at "$CAT" $off)"
+    step "count created-before $off" json B count --json --label dated:b --created-before "$(at "$CAT" $off)"
+    step "count closed-after $off" json B count --json --label dated --closed-after "$(at "$XAT" $off)"
+    step "count closed-before $off" json B count --json --label dated --closed-before "$(at "$XAT" $off)"
+  done
+  step "count created-after, the issue's instant as an offset" json B count --json --label dated:b --created-after "$(at "$CAT" -18000 -05:00)"
+  step "count created-before, a second past it as an offset" json B count --json --label dated:b --created-before "$(at "$CAT" -17999 -05:00)"
+  step "count created-after +00:00" json B count --json --label dated:b --created-after "$(at "$CAT" 0 +00:00)"
+  step "count created-after -00:00" json B count --json --label dated:b --created-after "$(at "$CAT" 0 -00:00)"
+  step "count created-before, a fraction past it" json B count --json --label dated:b --created-before "$(at "$CAT" 0 .5Z)"
+  step "count created-after, a fraction short of it" json B count --json --label dated:b --created-after "$(at "$CAT" -1 .999999Z)"
+  step "count created-after, a fraction past it" json B count --json --label dated:b --created-after "$(at "$CAT" 0 .999Z)"
+  step "count a date, after" json B count --json --label dated --created-after 2000-01-01
+  step "count a date, nothing after" json B count --json --label dated --created-after 2999-01-01
+  step "count a date, before" json B count --json --label dated --created-before 2999-01-01
+  step "count a date, nothing before" json B count --json --label dated --created-before 2000-01-01
+  step "count closed-after a date" json B count --json --label dated --closed-after 2000-01-01
+  step "count closed-before a date" json B count --json --label dated --closed-before 2999-01-01
+  step "count closed-after nothing" json B count --json --label dated --closed-after 2999-01-01
+  step "count closed-before nothing" json B count --json --label dated --closed-before 2000-01-01
+  # A bare date is midnight in the caller's zone: UTC+14 and UTC-11 cannot both read it as
+  # UTC, so one of these two always tells the readings apart, whatever the time of day.
+  CD=${CAT%%T*}; CN=$(at "$CAT" 86400); CN=${CN%%T*}
+  step "count a bare date in UTC+14" json env TZ=Pacific/Kiritimati bd -C "$R" count --json --label dated:b --created-after "$CN"
+  step "count a bare date in UTC-11" json env TZ=Pacific/Pago_Pago bd -C "$R" count --json --label dated:b --created-after "$CD"
+  step "count a bare date in UTC" json env TZ=UTC bd -C "$R" count --json --label dated:b --created-after "$CD"
+  step "count a bare date in UTC+14, before" json env TZ=Pacific/Kiritimati bd -C "$R" count --json --label dated:b --created-before "$CN"
+  step "count a bare date in UTC-11, before" json env TZ=Pacific/Pago_Pago bd -C "$R" count --json --label dated:b --created-before "$CD"
+  step "count a date window" json B count --json --label dated --created-after 2000-01-01 --created-before 2999-01-01
+  step "count an empty window" json B count --json --label dated --created-after 2999-01-01 --created-before 2000-01-01
+  step "count created and closed bounds" json B count --json --label dated --created-after 2000-01-01 --closed-after 2000-01-01
+  step "count created-after, closed-before nothing" json B count --json --label dated --created-after 2000-01-01 --closed-before 2000-01-01
+  step "count created-after, the last one wins" json B count --json --label dated --created-after 2000-01-01 --created-after 2999-01-01
+  step "count created-after=" json B count --json --label dated --created-after=2000-01-01
+  step "count an empty created-after" json B count --json --label dated --created-after ""
+  step "count an empty closed-before" json B count --json --label dated --closed-before ""
+  step "count created-after with a status" json B count --json --label dated --created-after 2000-01-01 --status closed
+  step "count closed-after with a status that is open" json B count --json --label dated --closed-after 2000-01-01 --status open
+  step "count created-after by status" json B count --json --label dated --created-after 2000-01-01 --by-status
+  step "count closed-after by status" json B count --json --label dated --closed-after 2000-01-01 --by-status
+  step "count closed-after nothing by status" json B count --json --label dated --closed-after 2999-01-01 --by-status
+  step "count created-after by label" json B count --json --label dated --created-after 2000-01-01 --by-label
+  step "count created-after by priority" json B count --json --label dated --created-after 2000-01-01 --by-priority
+  step "count created-after by type" json B count --json --label dated --created-after 2000-01-01 --by-type
+  step "count created-after by two groupings" json B count --json --created-after 2000-01-01 --by-status --by-type
+  step "count created-after needs a value" rc B count --json --created-after
+  step "count closed-before needs a value" rc B count --json --closed-before
+  step "readonly count created-after" json B --readonly count --json --label dated --created-after 2000-01-01
+  step "reopen the dated one" rc B update "$DB" --status open
+  step "count closed-after, reopened" json B count --json --label dated --closed-after 2000-01-01
   # --readonly: a global flag; reads pass, writes are refused whatever else is wrong with them.
   step "readonly list" json B --readonly list --json --limit 1 --label agentic-run:run
   step "readonly list, flag after -C" json bd --readonly -C "$R" list --json --limit 1 --label agentic-run:run
