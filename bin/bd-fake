@@ -363,9 +363,18 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+PREFLIGHT = False  # a verb run only to find its 97 refusals: see preflight()
+
+
+class Preflight(Exception):
+    """A verb got past its 97 refusals."""
+
+
 def open_store(root, write):
     if not os.path.isfile(os.path.join(root, STORE)):
         deny("no beads store at %s" % root)
+    if PREFLIGHT:
+        raise Preflight()
     return Store(root, write)
 
 
@@ -570,6 +579,8 @@ def v_init(root, o, p):
             ours = False
         if not ours:
             deny("%s is a real bd store's; init would point it at the fake" % meta)
+    if PREFLIGHT:
+        raise Preflight()
     os.makedirs(bdir, mode=0o700, exist_ok=True)
     # Port 1: a real bd that ends up pointed at this root (a case that execs the real
     # binary past the fake) gets "connection refused" instead of finding no store and
@@ -1391,11 +1402,19 @@ def seam_dead(matcher, action, line):
         verb, rest = "%s %s" % (first, rest[0]), rest[1:]
     elif first == "comments" and rest[:1] == ["add"]:
         verb, rest = "comments add", rest[1:]
-    for w in rest:
-        if w == "--":
+    # Only words before the first positional-looking one are flags: the call string joins
+    # argv with spaces, so after one a `--x` may sit inside a positional that holds a space.
+    # A value-taking flag without `=` eats the next word, whatever it looks like. A missed
+    # dead rule costs a test its signal; a refused live one costs it the rule.
+    spec, i = SPECS[verb], 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "--" or "*" in w or not w.startswith("--"):
             break
-        if w.startswith("--") and "*" not in w and w[2:].partition("=")[0] not in SPECS[verb]:
+        name, eq, _ = w[2:].partition("=")
+        if name not in spec:
             dead("'%s' is a flag bd-fake refuses for '%s'" % (w, verb))
+        i += 2 if spec[name] != "bool" and not eq else 1
 
 
 def seam_rules():
@@ -1533,6 +1552,24 @@ def seam_plan(root, rules, call):
         lock.close()
 
 
+def preflight(root, verb, opts, pos):
+    """The 97 refusals (no store, init over a real bd store) are raised inside the verbs,
+    after the verb's own bd errors. Run the verb up to them, so a seam cannot answer a
+    call that would be refused and the refusal is logged. Only with seams set: the call
+    without them takes no extra step."""
+    global PREFLIGHT
+    PREFLIGHT = True
+    real_out, sys.stdout = sys.stdout, open(os.devnull, "w")
+    try:
+        VERBS[verb](root, opts, pos)
+    except (Preflight, Fail):
+        pass  # past the refusals, or bd's own error: a seam may answer either
+    finally:
+        sys.stdout.close()
+        sys.stdout = real_out
+        PREFLIGHT = False
+
+
 def seam_apply(root, fire, args):
     """Sleeps first, then the first rule that ends the call, if any."""
     for _, _, action, arg in fire:
@@ -1594,6 +1631,7 @@ def main():
         seam_apply(root, seam_plan(root, mine, call), args)
         raise
     if rules:
+        preflight(root, verb, opts, pos)
         seam_apply(root, seam_plan(root, rules, call), args)
     CALL.update(verb=verb, json=bool(opts.get("json")))
     VERBS[verb](root, opts, pos)

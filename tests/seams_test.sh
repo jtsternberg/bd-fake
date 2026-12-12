@@ -237,6 +237,43 @@ B create --silent --type task --title t1 >/dev/null
 is "filters on issue_type" '["e1"]' "$(B list --json --type epic | jq -c 'map(.title)')"
 is "and combines with --all" '["e1"]' "$(B list --all --json --type epic | jq -c 'map(.title)')"
 
+echo "== a rule that can fire is never refused as dead; a dead one still is"
+B create --silent --title fl >/dev/null
+FID=$(B list --json | jq -r '.[0].id')
+FL="$T/flags.log"; : > "$FL"
+BD_FAKE_REFUSAL_LOG="$FL" S "note $FID use --force => fail 3" note "$FID" 'use --force' >/dev/null 2>&1
+is "a --word inside a positional with a space fires" "3" "$?"
+BD_FAKE_REFUSAL_LOG="$FL" S 'create --title --weird => fail 3' create --title --weird --silent >/dev/null 2>&1
+is "the value of a string flag is not a flag" "3" "$?"
+BD_FAKE_REFUSAL_LOG="$FL" S 'close --reason --odd => fail 3' close --reason --odd "$FID" >/dev/null 2>&1
+is "nor another verb's string flag value" "3" "$?"
+BD_FAKE_REFUSAL_LOG="$FL" S 'list --limit 5 --json => fail 3' list --limit 5 --json >/dev/null 2>&1
+is "a real flag with a value is still checked past" "3" "$?"
+is "none of those was logged as a refusal" "0" "$(wc -l < "$FL" | tr -d ' ')"
+for rule in 'show --limit => fail 3' 'list --limt 5 => fail 3' 'list --json --limt 5 => fail 3' 'create --title t --limt => fail 3'; do
+  BD_FAKE_REFUSAL_LOG="$FL" S "$rule" list --json >/dev/null 2>&1
+  is "'$rule' is still refused (64)" "64" "$?"
+done
+is "and each was logged" "4" "$(wc -l < "$FL" | tr -d ' ')"
+
+echo "== 97 is part of the promise: no seam answers a no-store or init-over-real-store call"
+mkdir -p "$T/empty" "$T/realstore/.beads"
+printf '{"database":"dolt"}' > "$T/realstore/.beads/metadata.json"
+RL3="$T/r97.log"; : > "$RL3"
+for case in "list => reply []|$T/empty|list --json" "show => reply {}|$T/empty|show x-1 --json" \
+            "* => fail 3|$T/empty|ready --json" "info => reply {}|$T/empty|info --json" \
+            "init => reply ok|$T/realstore|init --quiet" "* => fail 3|$T/realstore|init --quiet" \
+            "list => sleep forever|$T/empty|list --json"; do
+  IFS='|' read -r rule dir call <<<"$case"; read -ra callv <<<"$call"
+  OUT=$(BD_FAKE_REFUSAL_LOG="$RL3" BD_FAKE_SEAMS="$rule" timeout 5 bd -C "$dir" "${callv[@]}" 2>/dev/null); rc=$?
+  is "'$rule' on '$call' exits 97" "97" "$rc"
+  is "and prints nothing" "" "$OUT"
+done
+is "each was logged as a refusal" "7" "$(wc -l < "$RL3" | tr -d ' ')"
+: > "$BD_FAKE_REFUSAL_LOG"
+is "a seam still answers a call on a root with a store" "3" "$(S 'list => fail 3' list --json >/dev/null 2>&1; echo $?)"
+is "and one bd would answer 1 for stays a seam's" "3" "$(BD_FAKE_SEAMS='show => fail 3' bd -C "$T/empty" show --json >/dev/null 2>&1; echo $?)"
+
 echo "== no seams, no re or json import cost"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
   OUT=$(python3 -X importtime -IS "$BD_FAKE" -C "$R" list --json 2>&1 >/dev/null | grep -E '\| +(re|json|fnmatch|shlex)$')
