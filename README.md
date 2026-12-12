@@ -132,7 +132,8 @@ Differences from bd 1.3.0 left alone, found by review and not worth the code:
 - A `config.yaml` bd cannot parse is ignored by bd, so its `readonly:` line is too; the fake reads line by line and would still honor it.
 - Duplicate `readonly:` keys: bd cannot parse the file and ignores it, so a write goes through; the fake takes the last key (`false` then `true` refuses the write).
 - An indented `readonly:` is ignored by the fake. bd reads it as top-level when it is the only entry in the file, as it is in a freshly initialised `config.yaml`, which is all comments.
-- A `readonly:` value the fake cannot place as on or off (a tag such as `!!bool`, an anchor or alias, a block scalar, a number but 0 and 1) exits 64 on every call, reads included. bd reads any nonzero number as on.
+- The `readonly:` value in `config.yaml` is an allowlist. On: `1 t T TRUE true True`. Off: `0 f F FALSE false False` and the strings bd was shown to allow a write for (`maybe yes Yes no n off on y null Null NULL ~ [true] true#c`, quoted `""` and `"2"`). Anything else exits 64 on every call, reads included, and is logged as unsupported: an empty value (a bare `readonly:` is null in bd, and `readonly:` with the value on the next line is its value), any other number (bd reads nonzero ones as on, `.inf` and `.nan` too, and `0.0` `00` `-0` as off), a tag, anchor, alias, block scalar, any other string, and a double-quoted value with an escape (`"\x31"` is on in bd).
+- A `readonly:` the fake does not see at all, and so lets a write through where bd refuses: a flow mapping (`{readonly: true}`), a complex key (`? readonly` then `: true`), a tagged key (`!!str readonly: true`). A plain value continued on the next indented line (`readonly: t` then `  rue`) is read by the fake as its first line only; bd joins the lines.
 
 ## Drift protection
 

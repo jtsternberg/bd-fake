@@ -130,6 +130,11 @@ READONLY = False  # read-only mode, settled by resolve_readonly once the root is
 READONLY_FLAG = None  # --readonly[=bool] as given, the last one; None when not given
 GO_TRUE = ("1", "t", "T", "TRUE", "true", "True")  # what Go's strconv.ParseBool takes
 GO_FALSE = ("0", "f", "F", "FALSE", "false", "False")
+# config.yaml `readonly:` values beyond GO_FALSE that bd 1.3.0 reads as off, each held by a
+# contract case: strings ParseBool refuses, null, and a flow sequence. OFF_QUOTED are off
+# only quoted: unquoted they are numbers (bd reads 2 as on) or an empty value.
+OFF_WORDS = ("maybe", "yes", "Yes", "no", "n", "off", "on", "y", "null", "Null", "NULL", "~", "[true]", "true#c")
+OFF_QUOTED = ("", "2")
 
 
 def unsupported(why):
@@ -211,9 +216,11 @@ def resolve_readonly(root):
 
     A set BD_READONLY ends the search even when Go's ParseBool refuses it (that is off, with
     no error); an empty one is unset. In the file only a column-0 key is read: `readonly` in
-    any case, one pair of quotes and spaces before the colon allowed, a comment after a space
-    or tab dropped. A file that is not UTF-8 is ignored whole, as bd ignores it. A value this
-    cannot place as on or off (a tag, anchor, alias, block scalar, a number but 0 and 1) is
+    any case, one pair of quotes and spaces or tabs before the colon allowed, a BOM before
+    the first line skipped, a comment after a space or tab dropped. A file that is not UTF-8
+    is ignored whole, as bd ignores it. The value is an allowlist: the spellings in GO_TRUE,
+    and those in OFF_WORDS that a contract case shows bd allowing a write for. Anything else (empty, a number, a
+    tag, an anchor, a block scalar, `.inf`, a double-quoted escape: none is in either set) is
     unsupported, not guessed at.
     """
     global READONLY
@@ -229,9 +236,11 @@ def resolve_readonly(root):
             lines = f.read().decode("utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return
+    if lines and lines[0][:1] == "\ufeff":
+        lines[0] = lines[0][1:]
     for line in lines:
         key, colon, v = line.partition(":")
-        key = key.rstrip(" ")
+        key = key.rstrip(" \t")
         if len(key) > 1 and key[0] == key[-1] and key[0] in "\"'":
             key = key[1:-1]
         if colon and key.lower() == "readonly" and v[:1] in ("", " ", "\t"):
@@ -240,23 +249,12 @@ def resolve_readonly(root):
             quoted = len(v) > 1 and v[0] == v[-1] and v[0] in "\"'"
             if quoted:
                 v = v[1:-1]
-            elif v not in GO_TRUE and v not in GO_FALSE and not placed_off(v):
-                unsupported("readonly: %s in config.yaml" % v)
-            READONLY = v in GO_TRUE
-
-
-def placed_off(v):
-    """An unquoted config value bd reads as off: a string ParseBool refuses, or null."""
-    if v[:1] in ("!", "&", "*", "|", ">"):
-        return False
-    n = v.lstrip("+-").replace("_", "")
-    if n[:2].lower() in ("0x", "0o", "0b"):
-        return False
-    try:
-        float(n)
-    except ValueError:
-        return True
-    return not any(c.isdigit() for c in n)
+            if v in GO_TRUE:
+                READONLY = True
+            elif v in GO_FALSE or v in OFF_WORDS or (quoted and v in OFF_QUOTED):
+                READONLY = False
+            else:
+                unsupported("readonly: %s in config.yaml" % (v or "<empty>"))
 
 
 def parse(verb, args):

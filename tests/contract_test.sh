@@ -386,12 +386,19 @@ calls() { # <root>
   done
   TAB=$'\t'
   # Spellings of the key and the comment: valid YAML, so bd reads them.
-  for line in "readonly: true${TAB}# c" 'readonly : true' 'readonly   :   true' '"readonly": true' "'readonly': true" '"readonly" : "true"' "readonly:${TAB}true" 'readonly: "1"' "readonly: 'T'" 'READONLY: true'; do
+  for line in "readonly: true${TAB}# c" 'readonly : true' 'readonly   :   true' '"readonly": true' "'readonly': true" '"readonly" : "true"' "readonly:${TAB}true" 'readonly: "1"' "readonly: 'T'" 'READONLY: true' "readonly${TAB}: true" "readonly ${TAB}:${TAB}true"; do
     cfg "$line"; errstep "config ${line//$TAB/<TAB>} create" B create --silent --title never
   done
-  for line in 'readonly: on' 'readonly: y' 'readonly: [true]' 'readonly: true#c' 'readonly: "0"' 'readonly: "2"' 'readonly: ~' 'readonly: null' '"readonly":true' "readonly: false${TAB}# true"; do
+  for line in 'readonly: no' 'readonly: off' 'readonly: n' 'readonly: Yes' 'readonly: Null' 'readonly: NULL' 'readonly: ""' "readonly: ''" 'readonly: "yes"' 'readonly: "false"' 'readonly: on' 'readonly: y' 'readonly: [true]' 'readonly: true#c' 'readonly: "0"' 'readonly: "2"' 'readonly: ~' 'readonly: null' '"readonly":true' "readonly: false${TAB}# true"; do
     cfg "$line"; step "config ${line//$TAB/<TAB>} writes" rc B create --silent --title "cfg-off"
   done
+  # A BOM is skipped at the start of the file only; on a later line the key is another key.
+  BOM=$'\xef\xbb\xbf'
+  cfgfirst() { printf '%s\n%s\n' "$1" "$CFG0" > "$CFG"; }
+  cfgfirst "${BOM}readonly: true"; errstep "config BOM first line readonly: true create" B create --silent --title never
+  cfgfirst "${BOM}# c"$'\n'"readonly: true"; errstep "config BOM first line comment, readonly: true create" B create --silent --title never
+  cfgfirst "${BOM}readonly: false"; step "config BOM first line readonly: false writes" rc B create --silent --title "cfg-off"
+  cfg "${BOM}readonly: true"; step "config BOM on a later line writes" rc B create --silent --title "cfg-off"
   # bd ignores a config.yaml that is not valid UTF-8 whole, so a `readonly: true` in it too.
   for line in $'# caf\xe9\nreadonly: false' $'# caf\xe9\nreadonly: true' $'readonly: true\n# caf\xe9' $'readonly: true\n\xff\xfe'; do
     cfg "$line"
