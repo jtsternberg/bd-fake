@@ -50,7 +50,8 @@ B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 class _Decoding:
     """The settings _json's scanner reads off a default json.JSONDecoder."""
     strict = True
-    object_hook = object_pairs_hook = None
+    # array_hook: Python 3.15's scanner reads it too (a None is json's own default).
+    object_hook = object_pairs_hook = array_hook = None
     parse_float, parse_int = float, int
     parse_constant = {"-Infinity": float("-inf"), "Infinity": float("inf"),
                       "NaN": float("nan")}.__getitem__
@@ -68,7 +69,11 @@ class _JSON:
     WS = " \t\n\r"
 
     def __init__(self):
-        self.scan = _json.make_scanner(_Decoding()) if _json else None
+        # A newer _json that wants a setting _Decoding lacks: json itself does the work.
+        try:
+            self.scan = _json.make_scanner(_Decoding()) if _json else None
+        except (AttributeError, TypeError):
+            self.scan = None
 
     @staticmethod
     def stdlib():

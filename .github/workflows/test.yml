@@ -63,6 +63,7 @@ jobs:
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/tools/bd" --version
           "$RUNNER_TEMP/tools/dolt" version
+          python3 --version
       - name: Test
         env:
           BD_FAKE_REQUIRE_CONTRACT: "1"
