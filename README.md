@@ -63,12 +63,12 @@ MATCHER => [on RANGE] ACTION
 | `fail RC [TEXT]` | Exit `RC` (1–255), `TEXT` on stderr, nothing on stdout. `on 1 fail 1 …` is fail-once. |
 | `sleep SECONDS` / `sleep forever` | Wait, then go on. `forever` is a hang for a timeout to kill. |
 | `reply TEXT` | Print `TEXT` and exit 0, in place of the verb: a canned answer, or one step of a sequence. |
-| `clock FILE STEP` | Add `STEP` seconds (may be fractional or negative) to the number in `FILE` (absent is 0) and go on. The test reads `FILE`, or points the code under test's clock seam at it. Parallel calls each add once; a failed or hung call has already added its step. |
+| `clock FILE STEP` | Add `STEP` seconds (may be fractional or negative) to the number in `FILE` (absent is 0) and go on. The test reads `FILE`, or points the code under test's clock seam at it. Parallel calls each add once, even from several roots sharing one `FILE` (it is locked by `FILE.lock` beside it); a failed or hung call has already added its step. |
 | `run COMMAND` | Run `/bin/sh -c 'COMMAND "$@"'` with the call's arguments, in place of the verb; its stdout, stderr and exit code are the call's, and `BD_FAKE_ROOT` names the root. This is the way to answer a verb bd-fake does not implement (`gc`) or to do a side effect. |
 
 Every matching rule fires: sleeps and clocks first, then the first `fail`, `reply` or `run` ends the call.
 
-Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but `run` can answer it; `run` answers only a call its matcher names, so `gc --skip-decay --force => run ./fake-gc` leaves `gc --other` refused. A malformed rule exits 64 and is logged to `BD_FAKE_REFUSAL_LOG`. A `reply` is not checked against bd's shape; the fixtures in the store are.
+Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but `run` can answer it; `run` answers a refused call only when the verb is one bd-fake has no notion of (`gc`) and the matcher, with no `*`, is the whole call: `gc --skip-decay --force => run ./fake-gc` leaves `gc --other` refused, and no `run` rule rescues `show --limit 1` or `list --limt 5`. A malformed rule exits 64 and is logged to `BD_FAKE_REFUSAL_LOG`: so does one whose first word is no verb bd-fake has (`lsit`; `*` and patterns like `li*` pass), a `sleep` that is negative or not finite, a `clock` step or file that is not a finite number or cannot be written, and a corrupt `.bd-fake.seams.json`. A `reply` is not checked against bd's shape; the fixtures in the store are.
 
 ```sh
 # a hang for a timeout test, then fail-once, then a clock that ticks 5 s a call

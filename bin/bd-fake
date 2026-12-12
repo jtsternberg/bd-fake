@@ -1342,6 +1342,10 @@ def seam_rules():
             rhs = words[2]
         action, _, arg = rhs.partition(" ")
         arg = arg.strip() if action != "reply" else arg
+        first = matcher.split(None, 1)[0]
+        if action != "run" and "*" not in first and first not in VERBS and first not in SUBVERBS:
+            unsupported("BD_FAKE_SEAMS: '%s' is not a verb bd-fake has, so this rule would "
+                        "never fire: '%s'" % (first, line))
         if action == "fail":
             rc, _, text_ = arg.partition(" ")
             if not rc.isdigit() or not 1 <= int(rc) <= 255:
@@ -1352,6 +1356,8 @@ def seam_rules():
                 try:
                     arg = float(arg)
                 except ValueError:
+                    arg = -1.0
+                if not 0 <= arg < float("inf"):  # false for nan too
                     unsupported("BD_FAKE_SEAMS: sleep wants seconds or 'forever': '%s'" % line)
         elif action == "clock":
             path, _, step = arg.rpartition(" ")
@@ -1359,6 +1365,9 @@ def seam_rules():
                 arg = (path.strip(), float(step))
             except ValueError:
                 path = ""
+            else:
+                if not abs(arg[1]) < float("inf"):  # false for nan too
+                    path = ""
             if not path.strip():
                 unsupported("BD_FAKE_SEAMS: clock wants 'FILE STEP': '%s'" % line)
         elif action in ("reply", "run"):
@@ -1371,23 +1380,39 @@ def seam_rules():
 
 
 def seam_clock(path, step):
+    # Locked by a file of its own, not the root's: roots can share one clock file.
     try:
-        with open(path) as f:
-            cur = float(f.read().strip() or 0)
-    except FileNotFoundError:
-        cur = 0.0
-    except ValueError:
-        unsupported("BD_FAKE_SEAMS: %s does not hold a number" % path)
-    cur += step
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w") as f:
-        f.write("%d\n" % cur if cur == int(cur) else "%r\n" % cur)
-    os.replace(tmp, path)
+        lock = open(path + ".lock", "a")
+    except OSError as e:
+        unsupported("BD_FAKE_SEAMS: clock %s: %s" % (path, e.strerror or e))
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path) as f:
+                cur = float(f.read().strip() or 0)
+        except FileNotFoundError:
+            cur = 0.0
+        except (OSError, ValueError):
+            cur = float("nan")
+        if not abs(cur) < float("inf"):
+            unsupported("BD_FAKE_SEAMS: %s does not hold a number" % path)
+        cur += step
+        if not abs(cur) < float("inf"):
+            unsupported("BD_FAKE_SEAMS: %s overflows" % path)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        try:
+            with open(tmp, "w") as f:
+                f.write("%d\n" % cur if cur == int(cur) else "%r\n" % cur)
+            os.replace(tmp, path)
+        except OSError as e:
+            unsupported("BD_FAKE_SEAMS: clock %s: %s" % (path, e.strerror or e))
+    finally:
+        lock.close()
 
 
 def seam_plan(root, rules, call):
-    """The rules that fire for this call, in order. Counts it, and moves the clocks,
-    under the root's lock so parallel calls each count once."""
+    """The rules that fire for this call, in order. Counts it under the root's lock so
+    parallel calls each count once, and moves the clocks (each under its own lock)."""
     hit = [r for r in rules if seam_matches(r[0], call)]
     if not hit:
         return []
@@ -1403,12 +1428,19 @@ def seam_plan(root, rules, call):
                     counts = json.load(f)
             except FileNotFoundError:
                 pass
+            except (OSError, ValueError):
+                counts = None
+            if not isinstance(counts, dict) or not all(type(v) is int for v in counts.values()):
+                unsupported("BD_FAKE_SEAMS: %s is not a call-count file; delete it" % path)
             for m in counted:
                 counts[m] = counts.get(m, 0) + 1
             tmp = "%s.%d.tmp" % (path, os.getpid())
-            with open(tmp, "w") as f:
-                json.dump(counts, f)
-            os.replace(tmp, path)
+            try:
+                with open(tmp, "w") as f:
+                    json.dump(counts, f)
+                os.replace(tmp, path)
+            except OSError as e:
+                unsupported("BD_FAKE_SEAMS: %s: %s" % (path, e.strerror or e))
         fire = []
         for r in hit:
             if r[1] is not None:
@@ -1474,7 +1506,10 @@ def main():
     except Usage:
         # What bd-fake does not implement stays refused, unless a seam's `run` names the
         # call: the test's own command answers it.
-        mine = [r for r in rules if r[2] == "run" and seam_matches(r[0], call)]
+        # Only a verb bd-fake has no notion of: a known verb with a flag it refuses is the
+        # bug this strictness exists to catch, so the matcher must name the call exactly.
+        mine = [] if verb in VERBS or verb in SUBVERBS else \
+            [r for r in rules if r[2] == "run" and "*" not in r[0] and r[0] == call]
         if not mine:
             raise
         seam_apply(root, seam_plan(root, mine, call), args)

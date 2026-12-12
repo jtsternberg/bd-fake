@@ -123,6 +123,57 @@ is "and with no seam, gc is refused as before" "64" "$?"
 OUT=$(S "list => run echo hi" list --json)
 is "run on a known verb replaces it, the call's args appended" "hi --json" "$OUT"
 
+echo "== run never answers a call bd-fake refuses on a verb it knows"
+RL="$T/run-refusals.log"
+for case in 'show => run echo ran|show nope --limit 1' 'list => run echo ran|list --limt 5' \
+            '* => run echo ran|frobnicate --x' 'gate => run echo ran|gate' \
+            "gc --skip-decay --force => run echo ran|gc --skip-decay --force --bogus" \
+            'gc * => run echo ran|gc --x' 'gate create => run echo ran|gate create --bogus'; do
+  rule=${case%%|*}; call=${case#*|}
+  read -ra callv <<<"$call"
+  OUT=$(BD_FAKE_REFUSAL_LOG="$RL" S "$rule" "${callv[@]}" 2>/dev/null)
+  rc=$?
+  is "'$rule' on '$call' exits 64" "64" "$rc"
+  is "and prints nothing" "" "$OUT"
+done
+: > "$BD_FAKE_REFUSAL_LOG"
+
+echo "== a bad rule value is 64, never a traceback (exit 1 is bd's own refusal)"
+for bad in 'list => sleep -1' 'list => sleep inf' 'list => sleep nan' 'list => clock /tmp/x inf' \
+           'list => clock /tmp/x nan' 'lsit => fail 3' 'foo bar => sleep 1'; do
+  ERR=$(BD_FAKE_REFUSAL_LOG="$T/bad2.log" S "$bad" list --json 2>&1 >/dev/null); rc=$?
+  is "'$bad' exits 64" "64" "$rc"
+  case "$ERR" in *Traceback*) fail "'$bad' printed a traceback" "$ERR";; esac
+done
+BD_FAKE_REFUSAL_LOG="$T/bad2.log" S "list => clock $T/no-such-dir/c 1" list --json >/dev/null 2>&1
+is "a clock file in a directory that is not there is 64" "64" "$?"
+printf 'not json{' > "$R/.bd-fake.seams.json"
+BD_FAKE_REFUSAL_LOG="$T/bad2.log" S 'list => on 1 fail 4' list --json >/dev/null 2>&1
+is "a corrupt counts file is 64" "64" "$?"
+printf '[1]' > "$R/.bd-fake.seams.json"
+BD_FAKE_REFUSAL_LOG="$T/bad2.log" S 'list => on 1 fail 4' list --json >/dev/null 2>&1
+is "and so is a counts file that is not an object" "64" "$?"
+rm -f "$R/.bd-fake.seams.json"
+printf 'inf\n' > "$T/clockinf"
+BD_FAKE_REFUSAL_LOG="$T/bad2.log" S "list => clock $T/clockinf 1" list --json >/dev/null 2>&1
+is "a clock file holding inf is 64" "64" "$?"
+: > "$BD_FAKE_REFUSAL_LOG"
+S '* => fail 3' list --json >/dev/null 2>&1
+is "a * first word is still fine" "3" "$?"
+S 'li* => fail 3' list --json >/dev/null 2>&1
+is "and so is a pattern in the first word" "3" "$?"
+S 'gate create *--type=gh:pr* => fail 5' gate create --type=gh:pr --blocks x --json >/dev/null 2>&1
+is "a subverb matcher is a known first word" "5" "$?"
+
+echo "== one clock file shared by two roots stays exact"
+fake_root "$T/r2"
+printf '0\n' > "$T/clockshared"
+for i in $(seq 1 20); do
+  BD_FAKE_SEAMS="* => clock $T/clockshared 1" bd -C "$R" list --json >/dev/null &
+  BD_FAKE_SEAMS="* => clock $T/clockshared 1" bd -C "$T/r2" list --json >/dev/null &
+done; wait
+is "40 parallel calls across two roots add 40" "40" "$(cat "$T/clockshared")"
+
 echo "== a bad BD_FAKE_SEAMS is refused, not ignored"
 for bad in 'list' 'list => frobnicate' 'list => fail' 'list => fail x' 'list => fail 0' 'list => on x fail 1' \
            'list => sleep soon' 'list => clock /tmp/x' 'list => clock /tmp/x many' 'list => run'; do
