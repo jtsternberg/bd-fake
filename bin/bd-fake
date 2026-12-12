@@ -126,7 +126,8 @@ class ReadOnly(Fail):
 
 
 ARGV = sys.argv[1:]
-READONLY = False  # --readonly, the global flag: see split_global
+READONLY = False  # read-only mode, settled by resolve_readonly once the root is known
+READONLY_FLAG = None  # --readonly[=bool] as given, the last one; None when not given
 GO_TRUE = ("1", "t", "T", "TRUE", "true", "True")  # what Go's strconv.ParseBool takes
 GO_FALSE = ("0", "f", "F", "FALSE", "false", "False")
 
@@ -175,7 +176,7 @@ SUBVERBS = {"gate": ("create", "resolve", "list"), "dep": ("add", "remove"),
 
 def split_global(argv):
     """-C/--directory, --readonly and the guard's refusals, wherever they sit; the rest in order."""
-    global READONLY
+    global READONLY_FLAG
     d, rest, i = None, [], 0
     while i < len(argv):
         a = argv[i]
@@ -196,13 +197,42 @@ def split_global(argv):
             if v not in GO_TRUE + GO_FALSE:
                 raise Fail('invalid argument "%s" for "--readonly" flag: strconv.ParseBool: '
                            'parsing "%s": invalid syntax' % (v, v))
-            READONLY = v in GO_TRUE
+            READONLY_FLAG = v in GO_TRUE
         elif a == "--version":
             rest.append("version")
         else:
             rest.append(a)
         i += 1
     return d, rest
+
+
+def resolve_readonly(root):
+    """bd's order: --readonly[=bool], then BD_READONLY, then `readonly:` in <root>/.beads/config.yaml.
+
+    A set BD_READONLY ends the search even when Go's ParseBool refuses it (that is off, with
+    no error); an empty one is unset. Only a top-level `readonly:` line is read, the key in
+    any case, the value with a trailing comment and one pair of quotes dropped.
+    """
+    global READONLY
+    if READONLY_FLAG is not None:
+        READONLY = READONLY_FLAG
+        return
+    env = os.environ.get("BD_READONLY")
+    if env:
+        READONLY = env in GO_TRUE
+        return
+    try:
+        with open(os.path.join(root, ".beads", "config.yaml")) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        key, colon, v = line.partition(":")
+        if colon and key.lower() == "readonly" and v[:1] in ("", " ", "\t"):
+            v = v.split(" #", 1)[0].strip()
+            if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1]
+            READONLY = v in GO_TRUE
 
 
 def parse(verb, args):
@@ -1670,6 +1700,7 @@ def main():
     if rest[:1] == ["version"]:
         return v_version(None, {}, [])  # reads no store, so it needs no root
     root = guarded_root(d)
+    resolve_readonly(root)
     if not rest or rest[0] in ("help", "-h", "--help"):
         unsupported("help")
     rules = seam_rules()

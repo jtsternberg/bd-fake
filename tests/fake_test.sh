@@ -366,6 +366,62 @@ BD_FAKE_LOG="$T/ro.log" BR --readonly list --json >/dev/null
 is "BD_FAKE_LOG records the argv as given, --readonly in it" '["-C","'"$RO"'","--readonly","list","--json"]' "$(jq -c .argv "$T/ro.log")"
 (cd / && bd --readonly --version >/dev/null 2>&1); is "--readonly --version works outside the fence" "0" "$?"
 
+echo "== read-only from BD_READONLY and .beads/config.yaml"
+unset BD_READONLY
+WROTE() { BR create --silent --title w >/dev/null 2>&1; echo $?; } # 0 written, 1 refused
+for v in 1 t T TRUE true True; do
+  is "BD_READONLY=$v refuses a write" "1" "$(BD_READONLY=$v WROTE)"
+done
+for v in 0 f F FALSE false False yes no maybe tRuE 01 " true" "true "; do
+  is "BD_READONLY='$v' is off, with no error" "0" "$(BD_READONLY=$v WROTE)"
+done
+is "BD_READONLY empty is unset" "0" "$(BD_READONLY= WROTE)"
+ERR=$(BD_READONLY=1 BR create --silent --title w 2>&1 >"$T/ro.out")
+is "BD_READONLY=1 says what --readonly says" "Error: operation 'create' is not allowed in read-only mode" "$ERR"
+is "and prints nothing on stdout" "" "$(cat "$T/ro.out")"
+BEFORE=$(sum)
+BD_READONLY=true BR note "$RA" hi >/dev/null 2>&1; is "BD_READONLY=true refuses a note" "1" "$?"
+is "and writes nothing" "$BEFORE" "$(sum)"
+for call in "list --json" "show $RA --json" "count --json" "count --by-label --json" "ready --json" "gate list --json"; do
+  # shellcheck disable=SC2086
+  BD_READONLY=1 BR $call >/dev/null 2>&1; is "BD_READONLY=1 $call reads" "0" "$?"
+done
+BD_READONLY=maybe BR list --json >/dev/null 2>&1; is "a bad BD_READONLY never errors, on a read" "0" "$?"
+is "BD_READONLY=1 --readonly=false writes" "0" "$(BD_READONLY=1 BR --readonly=false create --silent --title w >/dev/null 2>&1; echo $?)"
+is "BD_READONLY=1 --readonly writes nothing" "1" "$(BD_READONLY=1 BR --readonly create --silent --title w >/dev/null 2>&1; echo $?)"
+is "BD_READONLY=0 --readonly is refused" "1" "$(BD_READONLY=0 BR --readonly create --silent --title w >/dev/null 2>&1; echo $?)"
+is "BD_READONLY=1 and --readonly=F, the flag wins, after the verb too" "0" \
+  "$(BD_READONLY=1 BR create --silent --title w --readonly=F >/dev/null 2>&1; echo $?)"
+BD_READONLY=1 BR --readonly=maybe list --json >/dev/null 2>&1; is "a bad --readonly value is still exit 1 under the env" "1" "$?"
+BD_READONLY=1 BR audit record --kind tier >/dev/null 2>&1; rc=$?
+is "audit record is not blocked by the env, so only its own env check refuses it" "1" "$rc"
+is "audit record with BD_AUDIT_ENABLED passes under the env" "0" "$(BD_READONLY=1 BD_AUDIT_ENABLED=1 BR audit record --kind tier >/dev/null 2>&1; echo $?)"
+BD_FAKE_REFUSAL_LOG="$T/ro-97b.log" BD_READONLY=1 bd -C "$T/nostore" create --silent --title x >/dev/null 2>&1
+is "BD_READONLY on a root with no store is still 97" "97" "$?"
+BD_FAKE_REFUSAL_LOG="$T/ro-64b.log" BD_READONLY=1 BR frobnicate >/dev/null 2>&1; is "and an unknown verb is still 64" "64" "$?"
+mkdir -p "$T/ro-init2"
+(cd "$T/ro-init2" && BD_READONLY=1 bd init --quiet --prefix rj >/dev/null 2>&1); is "init is not blocked by the env" "0" "$?"
+
+CFG="$RO/.beads/config.yaml"; CFG0=$(cat "$CFG")
+cfg() { printf '%s\n%s\n' "$CFG0" "$1" > "$CFG"; }
+cfg 'readonly: true'; is "'readonly: true' in config.yaml refuses a write" "1" "$(WROTE)"
+is "and reads pass" "0" "$(BR list --json >/dev/null 2>&1; echo $?)"
+is "with the same message" "Error: operation 'create' is not allowed in read-only mode" "$(BR create --silent --title w 2>&1 >/dev/null)"
+is "and the env ranks above it: BD_READONLY=0 writes" "0" "$(BD_READONLY=0 WROTE)"
+is "BD_READONLY=maybe writes, an invalid env value is off and not 'unset'" "0" "$(BD_READONLY=maybe WROTE)"
+is "BD_READONLY empty falls through to the file" "1" "$(BD_READONLY= WROTE)"
+is "--readonly=false ranks above the file" "0" "$(BR --readonly=false create --silent --title w >/dev/null 2>&1; echo $?)"
+for line in 'readonly: 1' 'readonly: t' 'readonly: "true"' 'readonly: True' 'readonly: TRUE' 'Readonly: true' 'readonly: true  # worker sandbox'; do
+  cfg "$line"; is "'$line' refuses" "1" "$(WROTE)"
+done
+for line in 'readonly: false' 'readonly: yes' 'readonly: maybe' 'readonly: 0' 'readonly:' 'readonly:true' 'read-only: true' '# readonly: true' 'dolt2:
+  readonly: true'; do
+  cfg "$line"; is "'${line//$'\n'/ }' writes" "0" "$(WROTE)"
+done
+cfg 'readonly: false'; is "BD_READONLY=1 ranks above 'readonly: false'" "1" "$(BD_READONLY=1 WROTE)"
+printf '%s\n' "$CFG0" > "$CFG"
+is "with the line gone it writes again" "0" "$(WROTE)"
+
 echo "== count"
 fake_root "$T/cnt"
 CR="$T/cnt"

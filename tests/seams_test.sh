@@ -311,6 +311,18 @@ is "nor a --readonly write on one, 97 before bd's own refusal" "97" "$?"
 is "a seam answers a --readonly write on a root with a store, as it does bd's other own errors" "3" \
   "$(S 'create => fail 3' --readonly create --silent --title x >/dev/null 2>&1; echo $?)"
 is "and with no seam that write is refused" "1" "$(S 'list => fail 3' --readonly create --silent --title x >/dev/null 2>&1; echo $?)"
+is "BD_READONLY=1 is the same: a seam answers the write" "3" \
+  "$(BD_READONLY=1 S 'create => fail 3' create --silent --title x >/dev/null 2>&1; echo $?)"
+is "and with no seam on it, it is refused" "1" "$(BD_READONLY=1 S 'list => fail 3' create --silent --title x >/dev/null 2>&1; echo $?)"
+is "a seam on a read still fires under BD_READONLY=1" "3" "$(BD_READONLY=1 S 'list => fail 3' list --json >/dev/null 2>&1; echo $?)"
+is "a reply seam answers a write under it" '{"x":1}' "$(BD_READONLY=1 S 'create => reply {"x":1}' create --silent --title x 2>/dev/null)"
+BD_FAKE_REFUSAL_LOG="$T/cs.log" BD_READONLY=1 BD_FAKE_SEAMS='create => reply {}' bd -C "$T/empty2" create --silent --title x >/dev/null 2>&1
+is "BD_READONLY=1 on a root with no store: 97 before any seam" "97" "$?"
+cp "$R/.beads/config.yaml" "$T/cfg.orig"; printf 'readonly: true\n' >> "$R/.beads/config.yaml"
+is "readonly: true in config.yaml is the same: a seam answers the write" "3" \
+  "$(S 'create => fail 3' create --silent --title x >/dev/null 2>&1; echo $?)"
+is "and a seam on a read fires" "3" "$(S 'list => fail 3' list --json >/dev/null 2>&1; echo $?)"
+cp "$T/cfg.orig" "$R/.beads/config.yaml"
 : > "$BD_FAKE_REFUSAL_LOG"
 
 echo "== no seams, no re or json import cost"

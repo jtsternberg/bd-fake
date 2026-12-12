@@ -77,7 +77,7 @@ BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 databas
 
 ## `--readonly` and `count`
 
-`--readonly` is bd's global flag, valid wherever `-C` is (before the verb, after it, `--readonly=false`; the last one wins; Go's `ParseBool` spellings, anything else exits 1). Reads pass. A write (`create`, `update`, `close`, `delete`, `note`, `comments add`, `gate create`, `gate resolve`, `dep add`, `dep remove`) exits **1** with `Error: operation '<verb>' is not allowed in read-only mode` on stderr (`comments add` is `comment add`), nothing on stdout even under `--json`, and nothing written. bd checks it before anything else about the call, so `update <id>` with nothing to update and `delete <id>` without `--force` are refused too. `init` and `audit record` are not blocked by bd, nor by the fake. The refusal is bd's own error: a seam may answer it, but a root with no store is still **97** first.
+`--readonly` is bd's global flag, valid wherever `-C` is (before the verb, after it, `--readonly=false`; the last one wins; Go's `ParseBool` spellings, anything else exits 1). Read-only mode is also on when `BD_READONLY` is in the environment or `readonly: true` is in the root's `.beads/config.yaml`, ranked flag, then env, then file. An explicit flag wins either way (`BD_READONLY=1 bd --readonly=false create` writes). A set `BD_READONLY` ends the search: a value `ParseBool` refuses (`yes`, `maybe`) is off, with no error, and the file is not consulted; an empty one is unset. The file's value is read as YAML would (`1`, `t`, `"true"`, `True` are on; `yes` is off), the key in any case; only a top-level line is read. Reads pass. A write (`create`, `update`, `close`, `delete`, `note`, `comments add`, `gate create`, `gate resolve`, `dep add`, `dep remove`) exits **1** with `Error: operation '<verb>' is not allowed in read-only mode` on stderr (`comments add` is `comment add`), nothing on stdout even under `--json`, and nothing written. bd checks it before anything else about the call, so `update <id>` with nothing to update and `delete <id>` without `--force` are refused too. `init` and `audit record` are not blocked by bd, nor by the fake. The refusal is bd's own error: a seam may answer it, but a root with no store is still **97** first.
 
 `count` counts every issue in the store, closed and gates included (it has no default filter, unlike `list`). Plain: `{"count": N, "schema_version": 1}`. With one `--by-*` flag: `{"groups": [{"count": N, "group": G}, ...], "schema_version": 1, "total": N}`, groups sorted by name, `total` the matching issues (not the sum of the groups, since `--by-label` counts an issue under each label), `[]` when nothing matches. `--by-priority` names groups `P0`..`P4`; `--by-label` puts unlabeled issues under `(no labels)`. `--label` repeats or comma-separates and is AND; an empty `--status` or `--type` is no filter. Only `--json` is supported.
 
@@ -120,8 +120,16 @@ The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.loc
 
 ## Changes
 
-- **0.2.1**: the `--readonly` global flag and `count`.
+- **0.2.1**: the `--readonly` global flag, read-only mode from `BD_READONLY` and `.beads/config.yaml`, and `count`.
 - **0.2.0**: `BD_FAKE_SEAMS` (above) and `list --type`.
+
+## Known gaps
+
+Differences from bd 1.3.0 left alone, found by review and not worth the code:
+
+- A flag value that reads `--readonly`: the fake strips it wherever it sits, bd takes it as the value. `create --silent --title --readonly` makes an issue titled `--readonly` in bd; the fake exits 1 with `flag needs an argument: --title`, and that call is not logged as a refusal. `-C` may have the same flaw (untested).
+- Malformed writes under `--readonly`, `BD_READONLY` or the config key differ from bd in stderr only (both exit 1 and write nothing). `delete` with no id: bd prints the read-only line, the fake `delete needs an issue id`. bd does not check read-only first for every verb either: `update`, `create` and `dep add` print their arity error first.
+- A `config.yaml` bd cannot parse is ignored by bd, so its `readonly:` line is too; the fake reads line by line and would still honor it.
 
 ## Drift protection
 

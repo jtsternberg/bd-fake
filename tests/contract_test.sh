@@ -342,6 +342,52 @@ calls() { # <root>
   step "readonly gate create --json prints nothing on stdout" json B --readonly gate create --type human --blocks "$T4" --json
   step "readonly audit record, without the env" rc B --readonly audit record --kind tier
   step "readonly audit record, with it, is not blocked" rc env BD_AUDIT_ENABLED=1 bd --readonly -C "$R" audit record --kind tier --issue-id "$E"
+  # BD_READONLY and `readonly:` in .beads/config.yaml: the same mode by two more routes. A
+  # flag beats the env, the env beats the file, and an env value Go's ParseBool refuses is
+  # "off" (it never errors, and does not fall through to the file); an empty one is unset.
+  RENV() { env "BD_READONLY=$1" bd -C "$R" "${@:2}"; }
+  for v in 1 true T True; do errstep "env BD_READONLY=$v create" RENV "$v" create --silent --title never; done
+  errstep "env BD_READONLY=true note" RENV true note "$E" never
+  errstep "env BD_READONLY=1 update --json" RENV 1 update "$T1" --json --status closed
+  errstep "env BD_READONLY=1 close" RENV 1 close "$T4"
+  errstep "env BD_READONLY=1 comments add" RENV 1 comments add "$E" never
+  errstep "env BD_READONLY=1 dep add" RENV 1 dep add "$T4" "$E" --type related
+  errstep "env BD_READONLY=1 gate create" RENV 1 gate create --type human --blocks "$T4"
+  step "env BD_READONLY=1 list" json RENV 1 list --json --limit 1 --label agentic-run:run
+  step "env BD_READONLY=true show" json RENV true show "$E" --json
+  step "env BD_READONLY=1 count" json RENV 1 count --json
+  step "env BD_READONLY=1 ready" json RENV 1 ready --json --parent "$E" --label agentic-run:phase
+  step "env BD_READONLY=1 audit record is not blocked" rc env BD_READONLY=1 BD_AUDIT_ENABLED=1 bd -C "$R" audit record --kind tier --issue-id "$E"
+  step "count after the env refusals" json B count --json
+  for v in 0 false yes maybe tRuE 01 ""; do step "env BD_READONLY='$v' writes" rc RENV "$v" create --silent --title "env-$v"; done
+  step "env BD_READONLY=1 --readonly=false writes" rc RENV 1 --readonly=false create --silent --title flag-beats-env
+  errstep "env BD_READONLY=0 --readonly create" RENV 0 --readonly create --silent --title never
+  errstep "env BD_READONLY=maybe --readonly create" RENV maybe --readonly create --silent --title never
+  step "env BD_READONLY=1 --readonly=maybe" rc RENV 1 --readonly=maybe list --json
+  step "count after the env writes" json B count --json
+  CFG="$R/.beads/config.yaml"; CFG0=$(cat "$CFG")
+  cfg() { printf '%s\n%s\n' "$CFG0" "$1" > "$CFG"; }
+  cfg 'readonly: true'
+  errstep "config readonly: true create" B create --silent --title never
+  errstep "config readonly: true note" B note "$E" never
+  errstep "config readonly: true update" B update "$T1" --status closed
+  step "config readonly: true list" json B list --json --limit 1 --label agentic-run:run
+  step "config readonly: true count" json B count --json
+  step "config readonly: true audit record is not blocked" rc env BD_AUDIT_ENABLED=1 bd -C "$R" audit record --kind tier --issue-id "$E"
+  step "config readonly: true, --readonly=false writes" rc B --readonly=false create --silent --title flag-beats-file
+  step "config readonly: true, env BD_READONLY=0 writes" rc RENV 0 create --silent --title env0-beats-file
+  step "config readonly: true, env BD_READONLY=maybe writes" rc RENV maybe create --silent --title envmaybe-beats-file
+  errstep "config readonly: true, env BD_READONLY= is unset" RENV "" create --silent --title never
+  for line in 'readonly: 1' 'readonly: t' 'readonly: "true"' 'readonly: True' 'readonly: TRUE' 'Readonly: true' 'readonly: true  # sandbox'; do
+    cfg "$line"; errstep "config $line create" B create --silent --title never
+  done
+  for line in 'readonly: false' 'readonly: yes' 'readonly: maybe' 'readonly: 0' 'readonly:true' 'read-only: true'; do
+    cfg "$line"; step "config $line writes" rc B create --silent --title "cfg-off"
+  done
+  cfg 'readonly: false'
+  errstep "config readonly: false, env BD_READONLY=1 create" RENV 1 create --silent --title never
+  printf '%s\n' "$CFG0" > "$CFG"
+  step "config without it writes" rc B create --silent --title cfg-gone
   step "count after every readonly refusal" json B count --json
   step "the epic after them" json B show "$E" "$T1" "$T4" --json
 }
