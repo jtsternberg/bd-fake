@@ -595,6 +595,78 @@ is "and wrote nothing" "4" "$(D count --json | jq -r .count)"
 is "BD_FAKE_NOW empty is the clock" "true" "$(BD_FAKE_NOW= D create --silent --title now >/dev/null && D list --json --all | jq -r '[.[] | select(.title=="now")][0].created_at | startswith("2026-03") | not')"
 is "count changes nothing" "true" "$(a=$(cksum < "$DR/.bd-fake.json"); D count --json --created-after 2000-01-01 --by-label >/dev/null; [[ $a == "$(cksum < "$DR/.bd-fake.json")" ]] && echo true)"
 
+echo "== BD_FAKE_NOW does not reorder list, ready and gate list"
+# bd orders by priority, then created_at (list newest first, ready oldest first), then id; the
+# fake used to order by insertion, which a stamped clock makes a different thing.
+fake_root "$T/ord"
+OR="$T/ord"
+O() { bd -C "$OR" "$@"; }
+oat() { local t="$1"; shift; BD_FAKE_NOW="$t" O "$@"; }
+oat 2026-06-01T00:00:00Z create --silent --title first >/dev/null
+oat 2026-01-01T00:00:00Z create --silent --title second >/dev/null
+titles() { jq -c '[.[].title]'; }
+is "list: the later created_at first, whatever the insertion order" '["first","second"]' "$(O list --json | titles)"
+is "ready: the earlier created_at first" '["second","first"]' "$(O ready --json | titles)"
+oat 2025-01-01T00:00:00Z create --silent --title oldp1 --priority 1 >/dev/null
+oat 2027-01-01T00:00:00Z create --silent --title newp3 --priority 3 >/dev/null
+is "list: priority outranks created_at" '["oldp1","first","second","newp3"]' "$(O list --json | titles)"
+is "ready: so does it" '["oldp1","second","first","newp3"]' "$(O ready --json | titles)"
+is "list --limit 1 keeps the head of that order" '["oldp1"]' "$(O list --json --limit 1 | titles)"
+is "ready --limit 1 too" '["oldp1"]' "$(O ready --json --limit 1 2>/dev/null | titles)"
+is "list --all keeps that order" '["oldp1","first","second","newp3"]' "$(O list --json --all | titles)"
+for i in 1 2 3 4 5 6; do oat 2026-03-01T00:00:00Z create --silent --title "tie$i" >/dev/null; done
+tie() { jq -c '[.[] | select(.title | startswith("tie")) | .id] | . == sort'; }
+is "list: a tie on created_at is ordered by id, as bd does" "true" "$(O list --json | tie)"
+is "ready: so is it" "true" "$(O ready --json | tie)"
+is "and the ties sit between the newer and the older" '["oldp1","first","tie","second","newp3"]' \
+  "$(O list --json | jq -c '[.[].title | if startswith("tie") then "tie" else . end] | [.[0], .[1], .[2], .[-2], .[-1]]')"
+is "ready, likewise" '["oldp1","second","tie","first","newp3"]' \
+  "$(O ready --json | jq -c '[.[].title | if startswith("tie") then "tie" else . end] | [.[0], .[1], .[2], .[-2], .[-1]]')"
+OE=$(oat 2026-02-01T00:00:00Z create --silent --type epic --title ep)
+for i in 1 2 3 4 5 6 7 8 9 10 11; do oat 2026-02-02T00:00:00Z create --silent --parent "$OE" --title "kid$i" >/dev/null; done
+is "children tie by id as a string: .1 .10 .11 .2" '[".1",".10",".11",".2",".3",".4",".5",".6",".7",".8",".9"]' \
+  "$(O list --json --parent "$OE" | jq -c --arg e "$OE" '[.[].id | ltrimstr($e)]')"
+is "ready, the same" '[".1",".10",".11",".2",".3",".4",".5",".6",".7",".8",".9"]' \
+  "$(O ready --json --parent "$OE" | jq -c --arg e "$OE" '[.[].id | ltrimstr($e)]')"
+OG1=$(oat 2026-04-01T00:00:00Z create --silent --title g1); OG2=$(oat 2026-04-01T00:00:00Z create --silent --title g2)
+OG3=$(oat 2026-04-01T00:00:00Z create --silent --title g3)
+GA=$(BD_FAKE_NOW=2026-09-01T00:00:00Z O gate create --type human --blocks "$OG1" | sed -n 's/^✓ Created gate \([^ ]*\) .*/\1/p')
+GB=$(BD_FAKE_NOW=2026-05-01T00:00:00Z O gate create --type human --blocks "$OG2" | sed -n 's/^✓ Created gate \([^ ]*\) .*/\1/p')
+GC=$(BD_FAKE_NOW=2026-07-01T00:00:00Z O gate create --type human --blocks "$OG3" | sed -n 's/^✓ Created gate \([^ ]*\) .*/\1/p')
+is "gate list: the latest created_at first" "$GA $GC $GB" "$(O gate list --json | jq -r '[.[].id] | join(" ")')"
+
+echo "== count date bounds outside years 0000-9999"
+# bd exits 1 when an RFC3339 bound's UTC instant leaves the year range dolt stores; the
+# fake refuses (64) instead of answering a count bd would not.
+OB() { D count --json "$@" >/dev/null 2>&1; echo $?; }
+for bad in 9999-12-31T23:59:59-23:59 9999-12-31T23:59:59-00:01 9999-12-31T23:59:00-00:01 0000-01-01T00:00:00+01:00 \
+           0000-01-01T00:00:00+00:01 0000-01-01T00:00:01+00:01 0000-01-01T00:00:59.9+00:01; do
+  for f in created-after created-before closed-after closed-before; do
+    BD_FAKE_REFUSAL_LOG="$T/range64.log" D count --json "--$f" "$bad" >/dev/null 2>&1
+    is "--$f $bad is refused, 64" "64" "$?"
+  done
+done
+is "every one of those is on the refusal log" "28" "$(wc -l < "$T/range64.log" | tr -d ' ')"
+for ok in 0000-01-01T00:00:00Z 0000-01-01T00:01:00+00:01 0000-01-01T00:00:00-00:01 9999-12-31T23:59:59Z 9999-12-31T23:58:59-00:01 \
+          9999-12-31T23:59:59+23:59 0999-06-01T00:00:00Z; do
+  is "--created-after $ok is answered" "0" "$(OB --created-after "$ok")"
+done
+is "0000-01-01T00:00:00Z reaches every issue" "$(D count --json | jq -r .count)" "$(D count --json --created-after 0000-01-01T00:00:00Z | jq -r .count)"
+is "9999-12-31T23:59:59Z reaches none" "0" "$(D count --json --created-after 9999-12-31T23:59:59Z | jq -r .count)"
+is "a bare date is not range-checked: bd answers 9999-12-31 in any zone" "0" "$(TZ=Pacific/Pago_Pago OB --created-after 9999-12-31)"
+
+echo "== audit record follows BD_FAKE_NOW"
+fake_root "$T/aud"
+BD_AUDIT_ENABLED=1 BD_FAKE_NOW=2026-03-10T12:00:00Z bd -C "$T/aud" audit record --kind tier --issue-id x >/dev/null
+is "created_at is the fixed clock, in the microsecond shape bd writes" "2026-03-10T12:00:00.000000Z" \
+  "$(jq -r .created_at "$T/aud/.beads/interactions.jsonl")"
+BD_AUDIT_ENABLED=1 bd -C "$T/aud" audit record --kind tier >/dev/null
+is "and without it, the real clock, with microseconds" "true" \
+  "$(tail -1 "$T/aud/.beads/interactions.jsonl" | jq -r '(.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\\.[0-9]{6}Z$")) and (.created_at | startswith("2026-03-10") | not)')"
+BD_AUDIT_ENABLED=1 BD_FAKE_REFUSAL_LOG="$T/aud64.log" BD_FAKE_NOW=nonsense bd -C "$T/aud" audit record --kind tier >/dev/null 2>&1
+is "a malformed BD_FAKE_NOW is refused here too, 64" "64" "$?"
+is "and wrote nothing" "2" "$(wc -l < "$T/aud/.beads/interactions.jsonl" | tr -d ' ')"
+
 echo "== a required contract cannot be skipped"
 # CI sets BD_FAKE_REQUIRE_CONTRACT=1, so a broken bd or dolt install fails the run
 # instead of passing it on the fake's own tests alone.

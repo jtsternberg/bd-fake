@@ -476,6 +476,48 @@ print(t.strftime("%Y-%m-%dT%H:%M:%S") + sys.argv[3])' "$1" "$2" "${3:-Z}"; }
   step "config without it writes" rc B create --silent --title cfg-gone
   step "count after every readonly refusal" json B count --json
   step "the epic after them" json B show "$E" "$T1" "$T4" --json
+  # Order: priority, then created_at (list newest first, ready oldest first), then id. The
+  # fake takes its stamp from BD_FAKE_NOW as it creates; the real side, which ignores that
+  # variable, is stamped afterwards in SQL. Ids are random on each side, so a tie is checked
+  # as "sorted by id", not as a list of names.
+  mkat() { # <when> <bd create args...>: the new id
+    local when="$1" id; shift
+    id=$(env BD_FAKE_NOW="$when" bd -C "$R" create --silent "$@" 2>/dev/null) || return 1
+    [[ -e "$R/.bd-fake.json" ]] || bd -C "$R" sql \
+      "update issues set created_at='$(sed 's/T/ /; s/Z//' <<<"$when")' where id='$id'" >/dev/null 2>&1
+    printf '%s\n' "$id"
+  }
+  mkat 2030-06-01T00:00:00Z --title ord-first --labels ord >/dev/null
+  mkat 2030-01-01T00:00:00Z --title ord-second --labels ord >/dev/null
+  mkat 2029-01-01T00:00:00Z --title ord-oldp1 --priority 1 --labels ord >/dev/null
+  mkat 2031-01-01T00:00:00Z --title ord-newp3 --priority 3 --labels ord >/dev/null
+  for i in 1 2 3 4 5 6; do mkat 2030-03-01T00:00:00Z --title "ord-tie$i" --labels ord >/dev/null; done
+  OE=$(mkat 2030-02-01T00:00:00Z --type epic --title ord-epic --labels ord)
+  for i in 1 2 3 4 5 6 7 8 9 10 11; do mkat 2030-02-02T00:00:00Z --parent "$OE" --title "ord-kid$i" --no-inherit-labels --labels ordkid >/dev/null; done
+  TIES='[.[] | .title | if startswith("ord-tie") then "ord-tie" else . end]'
+  step "order: list, by priority, then newest first" "jq:$TIES" B list --json --label ord --limit 0
+  step "order: ready, by priority, then oldest first" "jq:$TIES" B ready --json --label ord --limit 0
+  step "order: list --limit 1" 'jq:[.[].title]' B list --json --label ord --limit 1
+  step "order: ready --limit 2" 'jq:[.[].title]' B ready --json --label ord --limit 2
+  step "order: list, ties are by id" 'jq:[.[] | select(.title | startswith("ord-tie")) | .id] | . == sort' B list --json --label ord --limit 0
+  step "order: ready, ties are by id" 'jq:[.[] | select(.title | startswith("ord-tie")) | .id] | . == sort' B ready --json --label ord --limit 0
+  step "order: list, children tie by id as a string" 'jq:[.[].id | sub("^.*[.]"; "")]' B list --json --label ordkid --limit 0
+  step "order: ready, the same" 'jq:[.[].id | sub("^.*[.]"; "")]' B ready --json --label ordkid --limit 0
+  mkgate() { # <when> <blocked id>: the new gate's id
+    local when="$1" id; id=$(env BD_FAKE_NOW="$when" bd -C "$R" gate create --type human --blocks "$2" 2>/dev/null \
+      | sed -n 's/^✓ Created gate \([^ ]*\) .*/\1/p')
+    [[ -e "$R/.bd-fake.json" ]] || bd -C "$R" sql \
+      "update issues set created_at='$(sed 's/T/ /; s/Z//' <<<"$when")' where id='$id'" >/dev/null 2>&1
+    printf '%s\n' "$id"
+  }
+  GO1=$(mkat 2030-04-01T00:00:00Z --title ord-g1); GO2=$(mkat 2030-04-01T00:00:00Z --title ord-g2)
+  GO3=$(mkat 2030-04-01T00:00:00Z --title ord-g3)
+  GA=$(mkgate 2035-01-01T00:00:00Z "$GO1"); GB=$(mkgate 2035-01-01T00:00:00Z "$GO2"); GC=$(mkgate 2034-01-01T00:00:00Z "$GO3")
+  for pair in "gate list order:[.[] | select(.id == \$a or .id == \$b or .id == \$c) | if .id == \$c then \"later\" else \"tie\" end]" \
+              "gate list, ties are by id:[.[] | select(.id == \$a or .id == \$b) | .id] | . == sort"; do
+    printf '### order: %s rc=0\n' "${pair%%:*}"
+    B gate list --json | jq -c --arg a "$GA" --arg b "$GB" --arg c "$GC" "${pair#*:}"
+  done
 }
 
 # BEADS_DIR or BEADS_DB in the caller's env would point the real bd at a store of

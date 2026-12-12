@@ -43,7 +43,7 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 | `BD_FAKE_LOG` | When set, each call appends exactly one JSON line as it exits: `{"cwd": ..., "argv": [...], "exit": N}`, plus `"error"` on a refused (97) or unsupported (64) call. Tests assert exact command shape with it. |
 | `BD_FAKE_REFUSAL_LOG` | When set, each refused or unsupported call appends one text line here. A harness that fails a test on a non-empty file catches the call even when the caller swallowed the exit code. |
 | `BD_AUDIT_ENABLED` | As in bd: `audit record` is refused without it. |
-| `BD_FAKE_NOW` | Fake-only, not a bd variable. A fixed clock, `YYYY-MM-DDTHH:MM:SSZ` (nothing else: no fraction, no offset): every timestamp a call writes (`created_at`, `updated_at`, `closed_at`, `started_at`, comments, links) is this instead of the time. How a test gives `count`'s date filters issues of different ages: `BD_FAKE_NOW=2026-03-10T12:00:00Z bd create …`, then `close` at another value. A malformed value exits **64**, writing nothing. Empty is unset. |
+| `BD_FAKE_NOW` | Fake-only, not a bd variable. A fixed clock, `YYYY-MM-DDTHH:MM:SSZ` (nothing else: no fraction, no offset): every timestamp a call writes (`created_at`, `updated_at`, `closed_at`, `started_at`, comments, links) is this instead of the time, and so is `audit record`'s (with six zero decimals, the shape bd writes). How a test gives `count`'s date filters issues of different ages: `BD_FAKE_NOW=2026-03-10T12:00:00Z bd create …`, then `close` at another value. `list`, `gate list` and `ready` order by `created_at`, as bd does, so a stamp older than an earlier issue's sorts older. A malformed value exits **64**, writing nothing. Empty is unset. |
 | `BD_FAKE_SEAMS` | Faults and a fake clock for the code under test: see [Seams](#seams). |
 | `BD_FAKE_REAL_BD` | For `--check-schema`: the real bd to read `bd schema` from, instead of the first `bd` on PATH that is not bd-fake. |
 
@@ -101,7 +101,7 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 | `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.2`). |
 | `create` | `--silent --json --no-inherit-labels --type --priority --title --description --parent --status --labels --metadata --deps`; `--json` wins over `--silent` | `--metadata @file`, `--deps blocks:<id>` (exit 64) |
 | `show <id>...` | `--json`, found, missing, and both | text (exit 64) |
-| `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal | the 50-row default on a terminal; text (exit 64) |
+| `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal. Order: priority, then newest `created_at`, then id | the 50-row default on a terminal; text (exit 64) |
 | `update <id>...` | `--json --force --set-metadata --unset-metadata --append-notes --status --add-label --remove-label --set-labels`, several ids with some refused; `started_at` stamped on the first move to `in_progress` | |
 | `close <id>...` | `--json --force --reason`, several ids with some refused or missing | |
 | `delete <id>...` | without `--force` (exit code, and that nothing is deleted; the preview text is not compared); `--force`; `--force --json` with one id | `--json` without `--force`, `--json` with several ids (exit 64: bd counts the events it drops, which the fake does not keep) |
@@ -110,10 +110,10 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 | `comments add <id> <text>` | `--json` | |
 | `gate create` | `--type --blocks --await-id --reason --json`; text: the first line | |
 | `gate resolve <id>` | `--reason`, `--json` (bd prints text for it, and so does the fake) | |
-| `gate list` | `--json` | text (exit 64) |
+| `gate list` | `--json`. Order: newest `created_at`, then id | text (exit 64) |
 | `dep add <a> <b>` | `--json --type`, and bd's refusals (missing id, self, cycle, parent, child, a link of another type) | |
 | `dep remove <a> <b>` | `--json`, nothing to remove, missing id | |
-| `ready` | `--json --parent --label`, `--limit N` | text (exit 64) |
+| `ready` | `--json --parent --label`, `--limit N`. Order: priority, then oldest `created_at`, then id | text (exit 64) |
 | `count` | `--json --label --status --type --by-status --by-priority --by-type --by-label --created-after --created-before --closed-after --closed-before`: the plain `{count}` and grouped `{groups, total}` shapes, `--readonly`, and two `--by-*` flags (exit 1, JSON error on stdout); dates as `YYYY-MM-DD` or RFC3339, strict bounds, a bare date in the local zone | text, a date in any other form, and every other flag of bd's (`--assignee`, `--priority`, `--updated-*`, …) or a positional: exit 64 |
 | `audit record` | `--kind --issue-id --response --tool-name`, with and without `BD_AUDIT_ENABLED` | |
 
@@ -123,7 +123,7 @@ The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.loc
 
 ## Changes
 
-- **0.2.2**: `count --created-after --created-before --closed-after --closed-before`, and `BD_FAKE_NOW` to stamp issues with chosen times.
+- **0.2.2**: `count --created-after --created-before --closed-after --closed-before`, and `BD_FAKE_NOW` to stamp issues with chosen times. `list`, `ready` and `gate list` order by `created_at` then id, as bd does (they ordered by insertion).
 - **0.2.1**: the `--readonly` global flag, read-only mode from `BD_READONLY` and `.beads/config.yaml`, and `count`.
 - **0.2.0**: `BD_FAKE_SEAMS` (above) and `list --type`.
 
@@ -140,6 +140,7 @@ Differences from bd 1.3.0 left alone, found by review and not worth the code:
 - A `readonly:` the fake does not see at all, and so lets a write through where bd refuses: a flow mapping (`{readonly: true}`), a complex key (`? readonly` then `: true`), a tagged key (`!!str readonly: true`). A plain value continued on the next indented line (`readonly: t` then `  rue`) is read by the fake as its first line only; bd joins the lines.
 
 - A date `count` refuses (64) that bd answers or rejects, and what bd says to a value it rejects: exit 1, `{"error": "parsing --created-after: cannot parse time expression: \"nonsense\" (examples: +6h, tomorrow, 2025-01-15)", "schema_version": 1}` on stdout, nothing on stderr. The fake does not tell bd's natural-language layer's hits from its misses (`2026-13-01` and `12/11/2026` are dates to bd, `20261212` and `2026-12` are not), so it refuses both and no bad-date case is contracted. With two `--by-*` flags and a bad date, bd gives the `--by-*` error (exit 1) and the fake refuses the date (64).
+- An RFC3339 `count` bound whose UTC instant is outside years 0000-9999 (`9999-12-31T23:59:59-23:59`, `0000-01-01T00:00:00+01:00`): bd exits 1 with dolt's `Incorrect datetime value`, the fake exits 64. Not contracted. A bare date in that range is answered by bd in any zone; the fake answers it too, except `0000-01-01`, which it refuses (64) because the C library has no year 0.
 - A bare date at a local midnight a zone skips (a spring-forward gap at 00:00): the fake takes the C library's answer, bd Go's.
 - A store's `created_at` or `closed_at` that is not RFC3339 (a hand-edited one) exits 64 when a date filter reads it.
 

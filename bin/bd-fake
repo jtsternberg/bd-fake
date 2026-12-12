@@ -445,6 +445,16 @@ def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def order_rows(rows, newest_first, by_priority=True):
+    """bd's order for list, ready and gate list: priority (not for gates), then created_at (newest
+    first for list and gate list, oldest first for ready), then id as a string. Insertion order
+    is not it once BD_FAKE_NOW stamps an old issue after a new one."""
+    rows.sort(key=lambda i: i["id"])
+    rows.sort(key=lambda i: i["created_at"], reverse=newest_first)
+    if by_priority:
+        rows.sort(key=lambda i: i["priority"])
+
+
 def _digits(s, a, b):
     t = s[a:b]
     return int(t) if len(t) == b - a and t.isascii() and t.isdigit() else None
@@ -868,7 +878,7 @@ def v_list(root, o, p):
         if not meta_match(i, filters):
             continue
         rows.append(i)
-    rows.sort(key=lambda i: (i["priority"], -i["seq"]))
+    order_rows(rows, True)
     if limit > 0:
         rows = rows[:limit]
     out_json([list_row(st, i) for i in rows])
@@ -1108,7 +1118,7 @@ def v_gate_resolve(root, o, p):
 def v_gate_list(root, o, p):
     st = open_store(root, False)
     rows = [i for i in st.issues.values() if i["issue_type"] == "gate" and i["status"] != "closed"]
-    rows.sort(key=lambda i: i["seq"], reverse=True)
+    order_rows(rows, True, False)
     # bd prints null, not [], when no gate is open.
     out_json([base(i) for i in rows] or None)
 
@@ -1202,7 +1212,7 @@ def v_ready(root, o, p):
             and (scope is None or i["id"] in scope)
             and want <= set(i.get("labels", []))
             and not any(st.open_blockers(x) for x in [i["id"]] + ancestors(st, i["id"]))]
-    rows.sort(key=lambda i: (i["priority"], i["seq"]))
+    order_rows(rows, False)
     if 0 < limit < len(rows):
         sys.stderr.write("Showing %d of %d ready issues. Use --limit 0 for all, or --limit N to raise the cap.\n"
                          % (limit, len(rows)))
@@ -1210,6 +1220,7 @@ def v_ready(root, o, p):
     out_json([list_row(st, i) for i in rows])
 
 
+UTC_MIN, UTC_MAX = -62167219200, 253402300799  # 0000-01-01T00:00:00Z, 9999-12-31T23:59:59Z
 COUNT_DATES = (("created-after", "created_at", True), ("created-before", "created_at", False),
                ("closed-after", "closed_at", True), ("closed-before", "closed_at", False))
 
@@ -1223,6 +1234,11 @@ def count_bounds(o):
             if t is None:
                 unsupported("count --%s %s: bd-fake reads YYYY-MM-DD and RFC3339 only; bd also takes "
                             "durations, zone-less datetimes and natural language" % (flag, o[flag]))
+            # bd exits 1 for an RFC3339 bound whose UTC instant dolt's datetime cannot hold (a bare
+            # date it answers in any zone, so only the long form is checked).
+            if len(o[flag]) > 10 and not UTC_MIN <= t <= UTC_MAX:
+                unsupported("count --%s %s: its UTC instant is outside years 0000-9999; bd exits 1"
+                            % (flag, o[flag]))
             bounds.append((field, after, t))
     return bounds
 
@@ -1278,9 +1294,10 @@ def v_audit_record(root, o, p):
         raise Fail("--kind is required")
     st = open_store(root, True, gated=False)
     t = time.time()
-    e = {"id": "int-" + os.urandom(16).hex(), "kind": o["kind"],
-         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%06dZ" % int((t % 1) * 1e6),
-         "actor": ACTOR}
+    # bd writes microseconds here; a fixed clock has none to give.
+    stamp = (now()[:-1] + ".000000Z" if os.environ.get("BD_FAKE_NOW") else
+             time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%06dZ" % int((t % 1) * 1e6))
+    e = {"id": "int-" + os.urandom(16).hex(), "kind": o["kind"], "created_at": stamp, "actor": ACTOR}
     for k, f in (("issue_id", "issue-id"), ("response", "response"), ("tool_name", "tool-name")):
         if o.get(f):
             e[k] = o[f]
