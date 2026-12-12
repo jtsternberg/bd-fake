@@ -135,6 +135,8 @@ calls() { # <root>
   step "close the head" rc B update "$T1" --status closed
   step "ready after it" json B ready --parent "$E" --label agentic-run:phase --json
   step "list without --all" json B list --json --parent "$E"
+  step "list by type" json B list --json --all --type epic
+  step "list by a type nothing has" json B list --json --all --type bug
   step "reopen" rc B update "$T1" --status open
   step "show reopened" json B show "$T1" --json
   step "close it again" rc B update "$T1" --status closed

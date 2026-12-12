@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# seams_test.sh — BD_FAKE_SEAMS: faults and a fake clock for the code under test's bd calls.
+set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/testlib.sh"
+need python3 jq
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/bd-fake-seams-XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+fake_root "$T/r"
+R="$T/r"
+B() { bd -C "$R" "$@"; }
+S() { local seams="$1"; shift; BD_FAKE_SEAMS="$seams" bd -C "$R" "$@"; } # one call under seams
+now() { python3 -c 'import time; print(time.time())'; }
+secs() { python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$1" "$2"; }
+
+echo "== with no BD_FAKE_SEAMS nothing changes"
+is "list answers" "[]" "$(B list --json | jq -c .)"
+
+echo "== fail"
+ERR=$(S 'list => fail 7 boom: the store is locked' list --json 2>&1 >/dev/null); RC=$?
+is "exits the given rc" "7" "$RC"
+is "with the given stderr" "boom: the store is locked" "$ERR"
+OUT=$(S 'list => fail 7 x' list --json 2>/dev/null)
+is "prints nothing on stdout" "" "$OUT"
+S 'list => fail 7 x' show nope --json >/dev/null 2>&1
+is "another verb is untouched (show of a missing id is bd's own 1)" "1" "$?"
+S 'list --limit 1 => fail 9' list --json >/dev/null 2>&1
+is "an argument pattern that does not match leaves the call alone" "0" "$?"
+S 'list *--limit 1 => fail 9' list --json --limit 1 >/dev/null 2>&1
+is "and one that does match fails it" "9" "$?"
+S 'gate create => fail 5' gate create --type=gh:pr --blocks x --json >/dev/null 2>&1
+is "a verb with a subverb matches by both words" "5" "$?"
+S '* => fail 3' list --json >/dev/null 2>&1
+is "* matches every verb" "3" "$?"
+
+echo "== on <range> (fail-once)"
+rm -f "$R/.bd-fake.seams.json"
+A=$(for i in 1 2 3; do S 'list => on 1 fail 4 first' list --json >/dev/null 2>&1; printf '%s' "$?"; done)
+is "on 1 fails the first call only" "400" "$A"
+rm -f "$R/.bd-fake.seams.json"
+A=$(for i in 1 2 3 4; do S 'list => on 2-3 fail 4' list --json >/dev/null 2>&1; printf '%s' "$?"; done)
+is "on 2-3 fails the second and third" "0440" "$A"
+rm -f "$R/.bd-fake.seams.json"
+A=$(for i in 1 2 3; do S 'list => on 2- fail 4' list --json >/dev/null 2>&1; printf '%s' "$?"; done)
+is "on 2- fails from the second on" "044" "$A"
+rm -f "$R/.bd-fake.seams.json"
+A=$(for i in 1 2 3; do S 'list => on -2 fail 4' list --json >/dev/null 2>&1; printf '%s' "$?"; done)
+is "on -2 fails the first two" "440" "$A"
+rm -f "$R/.bd-fake.seams.json"
+S 'list => on 1 fail 4' show nope --json >/dev/null 2>&1
+S 'list => on 1 fail 4' list --json >/dev/null 2>&1
+is "calls that do not match the matcher are not counted" "4" "$?"
+
+echo "== reply (ordered canned answers)"
+rm -f "$R/.bd-fake.seams.json"
+SEQ='list --json => on 1 reply [{"id":"a-1"}]
+list --json => on 2 reply []
+list --json => on 3- reply [{"id":"a-9"}]'
+A=$(for i in 1 2 3 4; do S "$SEQ" list --json | jq -c 'map(.id)'; done | tr '\n' ' ')
+is "a sequence is one rule per call number, the last one repeating" '["a-1"] [] ["a-9"] ["a-9"] ' "$A"
+is "reply keeps the text exactly, JSON braces and all" '{"count": 3}' "$(S 'list => reply {"count": 3}' list --json)"
+S 'list => reply []' list --bogus >/dev/null 2>&1
+is "a reply does not hide a flag bd-fake refuses (64)" "64" "$?"
+: > "$BD_FAKE_REFUSAL_LOG"   # that refusal was the point
+
+echo "== sleep"
+t0=$(now); S 'list => sleep 0.7' list --json >/dev/null; t1=$(now)
+python3 -c 'import sys; sys.exit(not 0.6 <= float(sys.argv[2]) - float(sys.argv[1]) < 3)' "$t0" "$t1"
+check "sleep 0.7 takes about that long, then answers" $? "took $(secs "$t0" "$t1")s"
+is "and the answer is the real one" "[]" "$(S 'list => sleep 0.1' list --json | jq -c .)"
+S 'list => sleep forever' list --json >/dev/null 2>&1 & P=$!
+sleep 0.8
+kill -0 "$P" 2>/dev/null; check "sleep forever is still running after a while" $?
+kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
+rm -f "$R/.bd-fake.seams.json"
+S 'list => on 1 sleep forever' list --json >/dev/null 2>&1 & P=$!
+sleep 0.5; kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
+is "the call that hung counted, so the next one is free" "[]" "$(S 'list => on 1 sleep forever' list --json | jq -c .)"
+S 'list => sleep 0.2
+list => fail 6 after the nap' list --json >/dev/null 2>&1
+is "a sleep and a fail on one call: both apply" "6" "$?"
+
+echo "== clock"
+printf '100\n' > "$T/clock"
+S '* => clock '"$T"'/clock 5' list --json >/dev/null
+is "each matching call adds its step to the file" "105" "$(cat "$T/clock")"
+S '* => clock '"$T"'/clock 5' info >/dev/null
+S 'list => clock '"$T"'/clock 2.5' list --json >/dev/null
+is "steps may be fractional, and a matcher limits the calls" "112.5" "$(cat "$T/clock")"
+rm -f "$T/clock2"
+S '* => clock '"$T"'/clock2 1' list --json >/dev/null
+is "a file that is not there starts at 0" "1" "$(cat "$T/clock2")"
+S '* => clock '"$T"'/clock2 -1' list --json >/dev/null
+is "a negative step steps back" "0" "$(cat "$T/clock2")"
+printf '0\n' > "$T/clock3"
+for i in 1 2 3 4 5 6; do S '* => clock '"$T"'/clock3 1' list --json >/dev/null & done; wait
+is "parallel calls each advance it once" "6" "$(cat "$T/clock3")"
+printf '0\n' > "$T/clock4"
+S '* => clock '"$T"'/clock4 5
+* => fail 2' list --json >/dev/null 2>&1
+is "a failed call advanced the clock too" "5" "$(cat "$T/clock4")"
+printf '0\n' > "$T/clock5"
+S 'list --bogus => clock '"$T"'/clock5 5' list --bogus >/dev/null 2>&1
+is "a call bd-fake refuses does not" "0" "$(cat "$T/clock5")"
+: > "$BD_FAKE_REFUSAL_LOG"
+
+echo "== run (the test's own answer for a verb bd-fake does not have)"
+cat > "$T/gc.sh" <<'EOF'
+#!/bin/sh
+echo "gc ran: $* in $BD_FAKE_ROOT" >&2
+echo "out:$#"
+exit 3
+EOF
+chmod +x "$T/gc.sh"
+OUT=$(S "gc --skip-decay --force => run $T/gc.sh" gc --skip-decay --force 2>"$T/gc.err"); RC=$?
+is "a matched call runs the command: its stdout" "out:2" "$OUT"
+is "its exit code" "3" "$RC"
+is "its argv, and the root in BD_FAKE_ROOT" "gc ran: --skip-decay --force in $(cd "$R" && pwd -P)" "$(cat "$T/gc.err")"
+BD_FAKE_REFUSAL_LOG="$T/gc.log" S "gc --skip-decay --force => run $T/gc.sh" gc --other >/dev/null 2>&1
+is "a flag the pattern does not name is still refused (64)" "64" "$?"
+BD_FAKE_REFUSAL_LOG="$T/gc2.log" bd -C "$R" gc >/dev/null 2>&1
+is "and with no seam, gc is refused as before" "64" "$?"
+OUT=$(S "list => run echo hi" list --json)
+is "run on a known verb replaces it, the call's args appended" "hi --json" "$OUT"
+
+echo "== a bad BD_FAKE_SEAMS is refused, not ignored"
+for bad in 'list' 'list => frobnicate' 'list => fail' 'list => fail x' 'list => fail 0' 'list => on x fail 1' \
+           'list => sleep soon' 'list => clock /tmp/x' 'list => clock /tmp/x many' 'list => run'; do
+  BD_FAKE_REFUSAL_LOG="$T/bad.log" S "$bad" list --json >/dev/null 2>&1
+  is "'$bad' exits 64" "64" "$?"
+done
+: > "$BD_FAKE_REFUSAL_LOG"
+BD_FAKE_SEAMS=$'# a comment\n\nlist => fail 3\n' bd -C "$R" list --json >/dev/null 2>&1
+is "comments and blank lines are skipped" "3" "$?"
+
+echo "== BD_FAKE_LOG still logs a faulted call"
+BD_FAKE_LOG="$T/log" S 'list => fail 7' list --json >/dev/null 2>&1
+is "with the rc the caller saw" "7" "$(jq -r .exit "$T/log")"
+
+echo "== list --type"
+B create --silent --type epic --title e1 >/dev/null
+B create --silent --type task --title t1 >/dev/null
+is "filters on issue_type" '["e1"]' "$(B list --json --type epic | jq -c 'map(.title)')"
+is "and combines with --all" '["e1"]' "$(B list --all --json --type epic | jq -c 'map(.title)')"
+
+echo "== no seams, no re or json import cost"
+if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+  OUT=$(python3 -X importtime -IS "$BD_FAKE" -C "$R" list --json 2>&1 >/dev/null | grep -E '\| +(re|json|fnmatch|shlex)$')
+  is "a call without BD_FAKE_SEAMS imports none of them" "" "$OUT"
+fi
+
+report

@@ -6,7 +6,7 @@
 # --list prints the files it would run and runs none.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FILES=("$DIR/fake_test.sh" "$DIR/schema_test.sh")
+FILES=("$DIR/fake_test.sh" "$DIR/schema_test.sh" "$DIR/seams_test.sh")
 real_bd() { # the first bd on PATH that is not bd-fake
   local d; IFS=: read -ra ds <<<"$PATH"
   for d in "${ds[@]}"; do

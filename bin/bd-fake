@@ -35,11 +35,12 @@ except ImportError:
     _json = None
 
 VERSION = "1.3.0 (bd-fake)"
-PACKAGE_VERSION = "0.1.1"  # package.json's; fake_test.sh holds them equal
+PACKAGE_VERSION = "0.2.0"  # package.json's; fake_test.sh holds them equal
 ACTOR = "bd-fake"
 OWNER = "bd-fake@example.invalid"
 STORE = ".bd-fake.json"
 LOCK = ".bd-fake.lock"
+SEAMS = ".bd-fake.seams.json"
 STATUSES = ("open", "in_progress", "blocked", "deferred", "closed", "pinned", "hooked")
 B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -137,7 +138,7 @@ SPECS = {
                "status": "str", "labels": "csv", "metadata": "str", "deps": "csv"},
     "show": {"json": "bool"},
     "list": {"json": "bool", "all": "bool", "label": "csv", "metadata-field": "list",
-             "parent": "str", "limit": "str"},
+             "parent": "str", "limit": "str", "type": "str"},
     "update": {"json": "bool", "force": "bool", "set-metadata": "list",
                "unset-metadata": "list", "append-notes": "str", "status": "str",
                "add-label": "csv", "remove-label": "csv", "set-labels": "csv"},
@@ -713,11 +714,14 @@ def v_list(root, o, p):
     st = open_store(root, False)
     want = set(o.get("label", []))
     parent = o.get("parent")
+    typ = o.get("type")
     rows = []
     for i in st.issues.values():
         if i["issue_type"] == "gate":
             continue
         if not o.get("all") and i["status"] == "closed":
+            continue
+        if typ and i["issue_type"] != typ:
             continue
         if parent and st.parent_of(i["id"]) != parent:
             continue
@@ -1279,6 +1283,171 @@ def check_schema():
     return 0
 
 
+# --- seams -------------------------------------------------------------------
+# BD_FAKE_SEAMS: one rule per line, "MATCHER => [on RANGE] ACTION", for the faults and
+# the time a test needs from the bd its code calls. See the README.
+def glob(pat, s):
+    """`*` matches anything, every other character is itself. Not fnmatch: that imports re."""
+    parts = pat.split("*")
+    if len(parts) == 1:
+        return pat == s
+    head, tail = parts[0], parts[-1]
+    if len(head) + len(tail) > len(s) or not s.startswith(head) or not s.endswith(tail):
+        return False
+    pos, end = len(head), len(s) - len(tail)
+    for mid in parts[1:-1]:
+        i = s.find(mid, pos, end)
+        if i < 0:
+            return False
+        pos = i + len(mid)
+    return True
+
+
+def seam_matches(matcher, call):
+    return glob(matcher, call) or glob(matcher + " *", call)
+
+
+def seam_range(text):
+    lo, dash, hi = text.partition("-")
+    try:
+        lo_n = int(lo) if lo else 1
+        hi_n = (int(hi) if hi else None) if dash else lo_n
+    except ValueError:
+        unsupported("BD_FAKE_SEAMS: bad range '%s'" % text)
+    if lo_n < 1 or (hi_n is not None and hi_n < lo_n):
+        unsupported("BD_FAKE_SEAMS: bad range '%s'" % text)
+    return lo_n, hi_n
+
+
+def seam_rules():
+    """The rules in BD_FAKE_SEAMS: (matcher, (lo, hi) or None, action, argument)."""
+    text = os.environ.get("BD_FAKE_SEAMS")
+    if not text:
+        return []
+    rules = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        matcher, arrow, rhs = line.partition(" => ")
+        matcher, rhs = matcher.strip(), rhs.strip()
+        if not arrow or not matcher or not rhs:
+            unsupported("BD_FAKE_SEAMS: want 'MATCHER => ACTION', got '%s'" % line)
+        rng = None
+        words = rhs.split(None, 2)
+        if words[0] == "on":
+            if len(words) < 3:
+                unsupported("BD_FAKE_SEAMS: 'on' needs a range and an action: '%s'" % line)
+            rng = seam_range(words[1])
+            rhs = words[2]
+        action, _, arg = rhs.partition(" ")
+        arg = arg.strip() if action != "reply" else arg
+        if action == "fail":
+            rc, _, text_ = arg.partition(" ")
+            if not rc.isdigit() or not 1 <= int(rc) <= 255:
+                unsupported("BD_FAKE_SEAMS: fail wants an exit code 1-255: '%s'" % line)
+            arg = (int(rc), text_.strip())
+        elif action == "sleep":
+            if arg != "forever":
+                try:
+                    arg = float(arg)
+                except ValueError:
+                    unsupported("BD_FAKE_SEAMS: sleep wants seconds or 'forever': '%s'" % line)
+        elif action == "clock":
+            path, _, step = arg.rpartition(" ")
+            try:
+                arg = (path.strip(), float(step))
+            except ValueError:
+                path = ""
+            if not path.strip():
+                unsupported("BD_FAKE_SEAMS: clock wants 'FILE STEP': '%s'" % line)
+        elif action in ("reply", "run"):
+            if not arg:
+                unsupported("BD_FAKE_SEAMS: %s wants text: '%s'" % (action, line))
+        else:
+            unsupported("BD_FAKE_SEAMS: unknown action '%s'" % action)
+        rules.append((matcher, rng, action, arg))
+    return rules
+
+
+def seam_clock(path, step):
+    try:
+        with open(path) as f:
+            cur = float(f.read().strip() or 0)
+    except FileNotFoundError:
+        cur = 0.0
+    except ValueError:
+        unsupported("BD_FAKE_SEAMS: %s does not hold a number" % path)
+    cur += step
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        f.write("%d\n" % cur if cur == int(cur) else "%r\n" % cur)
+    os.replace(tmp, path)
+
+
+def seam_plan(root, rules, call):
+    """The rules that fire for this call, in order. Counts it, and moves the clocks,
+    under the root's lock so parallel calls each count once."""
+    hit = [r for r in rules if seam_matches(r[0], call)]
+    if not hit:
+        return []
+    counted = {r[0] for r in hit if r[1] is not None}
+    lock = open(os.path.join(root, LOCK), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        counts = {}
+        if counted:
+            path = os.path.join(root, SEAMS)
+            try:
+                with open(path) as f:
+                    counts = json.load(f)
+            except FileNotFoundError:
+                pass
+            for m in counted:
+                counts[m] = counts.get(m, 0) + 1
+            tmp = "%s.%d.tmp" % (path, os.getpid())
+            with open(tmp, "w") as f:
+                json.dump(counts, f)
+            os.replace(tmp, path)
+        fire = []
+        for r in hit:
+            if r[1] is not None:
+                n = counts[r[0]]
+                if n < r[1][0] or (r[1][1] is not None and n > r[1][1]):
+                    continue
+            fire.append(r)
+        for r in fire:
+            if r[2] == "clock":
+                seam_clock(*r[3])
+        return fire
+    finally:
+        lock.close()
+
+
+def seam_apply(root, fire, args):
+    """Sleeps first, then the first rule that ends the call, if any."""
+    for _, _, action, arg in fire:
+        if action == "sleep":
+            if arg == "forever":
+                while True:
+                    time.sleep(3600)
+            time.sleep(arg)
+    for _, _, action, arg in fire:
+        if action == "fail":
+            if arg[1]:
+                sys.stderr.write(arg[1] + "\n")
+            raise SystemExit(arg[0])
+        if action == "reply":
+            sys.stdout.write(arg + "\n")
+            raise SystemExit(0)
+        if action == "run":
+            import subprocess
+            sys.stdout.flush()
+            env = dict(os.environ, BD_FAKE_ROOT=root)
+            raise SystemExit(subprocess.run(["/bin/sh", "-c", arg + ' "$@"', "bd-fake-run"] + args,
+                                            env=env).returncode)
+
+
 # Verbs whose refusals bd prints, under --json, as a JSON error on stdout.
 JSON_ERRORS = {"close", "note", "comments add", "dep add", "dep remove", "gate create"}
 CALL = {}
@@ -1291,14 +1460,27 @@ def main():
     root = guarded_root(d)
     if not rest or rest[0] in ("help", "-h", "--help"):
         unsupported("help")
+    rules = seam_rules()
     verb, args = rest[0], rest[1:]
     if verb in SUBVERBS and args and args[0] in SUBVERBS[verb]:
         verb, args = "%s %s" % (verb, args[0]), args[1:]
-    elif verb in SUBVERBS and verb != "comments":
-        unsupported("'%s' needs one of: %s" % (verb, ", ".join(SUBVERBS[verb])))
-    if verb not in VERBS:
-        unsupported("verb '%s'" % verb)
-    opts, pos = parse(verb, args)
+    call = " ".join([verb] + args)
+    try:
+        if verb in SUBVERBS and verb not in VERBS and verb != "comments":
+            unsupported("'%s' needs one of: %s" % (verb, ", ".join(SUBVERBS[verb])))
+        if verb not in VERBS:
+            unsupported("verb '%s'" % verb)
+        opts, pos = parse(verb, args)
+    except Usage:
+        # What bd-fake does not implement stays refused, unless a seam's `run` names the
+        # call: the test's own command answers it.
+        mine = [r for r in rules if r[2] == "run" and seam_matches(r[0], call)]
+        if not mine:
+            raise
+        seam_apply(root, seam_plan(root, mine, call), args)
+        raise
+    if rules:
+        seam_apply(root, seam_plan(root, rules, call), args)
     CALL.update(verb=verb, json=bool(opts.get("json")))
     VERBS[verb](root, opts, pos)
 

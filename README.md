@@ -9,10 +9,10 @@ Requires `python3` (3.7+) at runtime. Stdlib only. macOS 12+ or Linux with coreu
 ## Install
 
 ```sh
-npm install -g github:jtsternberg/bd-fake#v0.1.1   # or: npm install -D github:jtsternberg/bd-fake#v0.1.1
+npm install -g github:jtsternberg/bd-fake#v0.2.0   # or: npm install -D github:jtsternberg/bd-fake#v0.2.0
 ```
 
-Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.1.1`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
+Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.0`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
 
 Pin a tag: a bare `github:jtsternberg/bd-fake` installs whatever `main` is. Either installer puts a `bd-fake` command in `node_modules/.bin/` or `vendor/bin/`.
 
@@ -43,7 +43,37 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 | `BD_FAKE_LOG` | When set, each call appends exactly one JSON line as it exits: `{"cwd": ..., "argv": [...], "exit": N}`, plus `"error"` on a refused (97) or unsupported (64) call. Tests assert exact command shape with it. |
 | `BD_FAKE_REFUSAL_LOG` | When set, each refused or unsupported call appends one text line here. A harness that fails a test on a non-empty file catches the call even when the caller swallowed the exit code. |
 | `BD_AUDIT_ENABLED` | As in bd: `audit record` is refused without it. |
+| `BD_FAKE_SEAMS` | Faults and a fake clock for the code under test: see [Seams](#seams). |
 | `BD_FAKE_REAL_BD` | For `--check-schema`: the real bd to read `bd schema` from, instead of the first `bd` on PATH that is not bd-fake. |
+
+## Seams
+
+`BD_FAKE_SEAMS` makes chosen calls slow, hang, fail, answer from the test, or move a fake clock, so a suite can test its timeouts and retries against bd-fake instead of a hand-rolled stub that accepts any flag. One rule per line:
+
+```
+MATCHER => [on RANGE] ACTION
+```
+
+**Matcher**: the verb (`list`, `gate create`) optionally followed by a pattern for the rest of the call, which is its arguments with `-C <dir>` removed, joined by single spaces. `*` matches anything; everything else is literal. `list` matches every `list`; `list *--limit 1` only a `list` that ends in `--limit 1`; `*` every call. `version` never matches: it reads no store.
+
+**`on RANGE`** limits a rule to the matcher's Nth calls, counted per matcher text, per root, in `<root>/.bd-fake.seams.json` (delete it to start over): `on 1`, `on 2-3`, `on 2-` (from the second), `on -2` (the first two). Several rules with the same matcher make a sequence.
+
+| Action | Effect |
+|---|---|
+| `fail RC [TEXT]` | Exit `RC` (1–255), `TEXT` on stderr, nothing on stdout. `on 1 fail 1 …` is fail-once. |
+| `sleep SECONDS` / `sleep forever` | Wait, then go on. `forever` is a hang for a timeout to kill. |
+| `reply TEXT` | Print `TEXT` and exit 0, in place of the verb: a canned answer, or one step of a sequence. |
+| `clock FILE STEP` | Add `STEP` seconds (may be fractional or negative) to the number in `FILE` (absent is 0) and go on. The test reads `FILE`, or points the code under test's clock seam at it. Parallel calls each add once; a failed or hung call has already added its step. |
+| `run COMMAND` | Run `/bin/sh -c 'COMMAND "$@"'` with the call's arguments, in place of the verb; its stdout, stderr and exit code are the call's, and `BD_FAKE_ROOT` names the root. This is the way to answer a verb bd-fake does not implement (`gc`) or to do a side effect. |
+
+Every matching rule fires: sleeps and clocks first, then the first `fail`, `reply` or `run` ends the call.
+
+Strictness stays. A call bd-fake refuses (64) is still refused, and no seam but `run` can answer it; `run` answers only a call its matcher names, so `gc --skip-decay --force => run ./fake-gc` leaves `gc --other` refused. A malformed rule exits 64 and is logged to `BD_FAKE_REFUSAL_LOG`. A `reply` is not checked against bd's shape; the fixtures in the store are.
+
+```sh
+# a hang for a timeout test, then fail-once, then a clock that ticks 5 s a call
+BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 database is locked\n* => clock /tmp/clock 5' bd -C "$root" list --json
+```
 
 ## Exit codes
 
@@ -59,10 +89,10 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 |---|---|---|
 | `init` | `--non-interactive --init-if-missing --skip-agents --skip-hooks --prefix --server --external --server-host --server-port --server-user --database` (exit code; the server flags are accepted and ignored) | `--quiet` |
 | `info` | text: has a `Database:` line. `--json`: its keys, `issue_count`, `schema_version` and `config`; `database_path` and `mode` are strings, but the fake's own (its JSON file, `"fake"`) | |
-| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.1.1`). |
+| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.0`). |
 | `create` | `--silent --json --no-inherit-labels --type --priority --title --description --parent --status --labels --metadata --deps`; `--json` wins over `--silent` | `--metadata @file`, `--deps blocks:<id>` (exit 64) |
 | `show <id>...` | `--json`, found, missing, and both | text (exit 64) |
-| `list` | `--json --all --label --metadata-field --parent`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal | the 50-row default on a terminal; text (exit 64) |
+| `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal | the 50-row default on a terminal; text (exit 64) |
 | `update <id>...` | `--json --force --set-metadata --unset-metadata --append-notes --status --add-label --remove-label --set-labels`, several ids with some refused; `started_at` stamped on the first move to `in_progress` | |
 | `close <id>...` | `--json --force --reason`, several ids with some refused or missing | |
 | `delete <id>...` | without `--force` (exit code, and that nothing is deleted; the preview text is not compared); `--force`; `--force --json` with one id | `--json` without `--force`, `--json` with several ids (exit 64: bd counts the events it drops, which the fake does not keep) |
@@ -80,6 +110,10 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 Under `--json`, `close`, `note`, `comments add`, `dep add`, `dep remove` and `gate create` print a refusal as `{"error": ..., "schema_version": 1}` on stdout, as bd does; `update --json` puts its error object on stderr. Both are contracted.
 
 The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.lock`, so parallel writers do not lose each other's writes. `init` also writes `.beads/metadata.json` and `.beads/dolt-server.port` naming port 1, and `dolt.auto-start: false` in `.beads/config.yaml`: a real bd that ends up pointed at a fake root gets "connection refused" instead of falling back to the caller's database (gastownhall/beads#5756) or starting a server.
+
+## Changes
+
+- **0.2.0**: `BD_FAKE_SEAMS` (above) and `list --type`.
 
 ## Drift protection
 
