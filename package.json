@@ -1,6 +1,6 @@
 {
   "name": "@jtsternberg/bd-fake",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "A drop-in fake bd (Beads CLI) for fast test suites, with a contract test that diffs it against the real bd.",
   "bin": {
     "bd-fake": "bin/bd-fake"

@@ -37,7 +37,7 @@ except ImportError:
     _json = None
 
 VERSION = "1.3.0 (bd-fake)"
-PACKAGE_VERSION = "0.2.2"  # package.json's; fake_test.sh holds them equal
+PACKAGE_VERSION = "0.2.3"  # package.json's; fake_test.sh holds them equal
 ACTOR = "bd-fake"
 OWNER = "bd-fake@example.invalid"
 STORE = ".bd-fake.json"
