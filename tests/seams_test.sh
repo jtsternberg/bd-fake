@@ -12,6 +12,8 @@ B() { bd -C "$R" "$@"; }
 S() { local seams="$1"; shift; BD_FAKE_SEAMS="$seams" bd -C "$R" "$@"; } # one call under seams
 # The same, for a call run with `&`: exec makes $! the call itself. Without it bash 3.2
 # (macOS's /bin/bash) leaves $! a subshell, so a kill of it leaves the call hanging.
+# timeout SECS CMD…: GNU timeout is not on macOS runners; perl's alarm is, and exec keeps the pid.
+tmo() { local s="$1"; shift; perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"; }
 SX() { local seams="$1"; shift; BD_FAKE_SEAMS="$seams" exec bd -C "$R" "$@"; }
 now() { python3 -c 'import time; print(time.time())'; }
 secs() { python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$1" "$2"; }
@@ -163,7 +165,7 @@ is "show of a missing id without --json is still bd's own 1" "1" "$?"
 
 echo "== a sleep too large for time.sleep is 64 at parse time"
 for v in 1e300 1000000001 1e10; do
-  BD_FAKE_REFUSAL_LOG="$T/bad.log" timeout 5 env BD_FAKE_SEAMS="list => sleep $v" bd -C "$R" list --json >/dev/null 2>&1
+  BD_FAKE_REFUSAL_LOG="$T/bad.log" tmo 5 env BD_FAKE_SEAMS="list => sleep $v" bd -C "$R" list --json >/dev/null 2>&1
   is "sleep $v exits 64" "64" "$?"
 done
 S 'list => sleep 0.01' list --json >/dev/null 2>&1
@@ -268,7 +270,7 @@ for case in "list => reply []|$T/empty|list --json" "show => reply {}|$T/empty|s
             "init => reply ok|$T/realstore|init --quiet" "* => fail 3|$T/realstore|init --quiet" \
             "list => sleep forever|$T/empty|list --json"; do
   IFS='|' read -r rule dir call <<<"$case"; read -ra callv <<<"$call"
-  OUT=$(BD_FAKE_REFUSAL_LOG="$RL3" BD_FAKE_SEAMS="$rule" timeout 5 bd -C "$dir" "${callv[@]}" 2>/dev/null); rc=$?
+  OUT=$(BD_FAKE_REFUSAL_LOG="$RL3" BD_FAKE_SEAMS="$rule" tmo 5 bd -C "$dir" "${callv[@]}" 2>/dev/null); rc=$?
   is "'$rule' on '$call' exits 97" "97" "$rc"
   is "and prints nothing" "" "$OUT"
 done
