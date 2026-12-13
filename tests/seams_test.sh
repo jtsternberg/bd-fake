@@ -10,6 +10,9 @@ fake_root "$T/r"
 R="$T/r"
 B() { bd -C "$R" "$@"; }
 S() { local seams="$1"; shift; BD_FAKE_SEAMS="$seams" bd -C "$R" "$@"; } # one call under seams
+# The same, for a call run with `&`: exec makes $! the call itself. Without it bash 3.2
+# (macOS's /bin/bash) leaves $! a subshell, so a kill of it leaves the call hanging.
+SX() { local seams="$1"; shift; BD_FAKE_SEAMS="$seams" exec bd -C "$R" "$@"; }
 now() { python3 -c 'import time; print(time.time())'; }
 secs() { python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$1" "$2"; }
 
@@ -68,12 +71,12 @@ t0=$(now); S 'list => sleep 0.7' list --json >/dev/null; t1=$(now)
 python3 -c 'import sys; sys.exit(not 0.6 <= float(sys.argv[2]) - float(sys.argv[1]) < 3)' "$t0" "$t1"
 check "sleep 0.7 takes about that long, then answers" $? "took $(secs "$t0" "$t1")s"
 is "and the answer is the real one" "[]" "$(S 'list => sleep 0.1' list --json | jq -c .)"
-S 'list => sleep forever' list --json >/dev/null 2>&1 & P=$!
+SX 'list => sleep forever' list --json >/dev/null 2>&1 & P=$!
 sleep 0.8
 kill -0 "$P" 2>/dev/null; check "sleep forever is still running after a while" $?
 kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
 rm -f "$R/.bd-fake.seams.json"
-S 'list => on 1 sleep forever' list --json >/dev/null 2>&1 & P=$!
+SX 'list => on 1 sleep forever' list --json >/dev/null 2>&1 & P=$!
 sleep 0.5; kill "$P" 2>/dev/null; wait "$P" 2>/dev/null
 is "the call that hung counted, so the next one is free" "[]" "$(S 'list => on 1 sleep forever' list --json | jq -c .)"
 S 'list => sleep 0.2
@@ -286,9 +289,9 @@ is "the caller's call: --readonly -C ROOT count --label L --by-status --json" '{
 is "list *--limit 1* fires on --readonly list --limit 1 --json" "9" "$(S 'list *--limit 1* => fail 9' --readonly list --limit 1 --json >/dev/null 2>&1; echo $?)"
 is "a flag after the verb is stripped from the text as well" "9" "$(S 'list --json => fail 9' list --json --readonly >/dev/null 2>&1; echo $?)"
 is "list *--limit 0 --all* fires on the other health call" "9" "$(S 'list *--limit 0 --all* => fail 9' --readonly list --limit 0 --all --json >/dev/null 2>&1; echo $?)"
-OUT=$(S 'count => sleep forever' count --json 2>&1 >/dev/null & p=$!; sleep 1; if kill -0 $p 2>/dev/null; then echo hung; kill $p; wait $p 2>/dev/null; else echo returned; fi)
+OUT=$(SX 'count => sleep forever' count --json 2>&1 >/dev/null & p=$!; sleep 1; if kill -0 $p 2>/dev/null; then echo hung; kill $p; wait $p 2>/dev/null; else echo returned; fi)
 is "count => sleep forever hangs for a timeout to kill" "hung" "$OUT"
-S 'count => on 1 sleep forever' count --json >/dev/null 2>&1 & P1=$!; sleep 1
+SX 'count => on 1 sleep forever' count --json >/dev/null 2>&1 & P1=$!; sleep 1
 is "on 1 hangs the first call" "alive" "$(kill -0 $P1 2>/dev/null && echo alive || echo gone)"; kill $P1 2>/dev/null; wait $P1 2>/dev/null
 is "and the second is answered" "$(B count --json | jq -c .)" "$(S 'count => on 1 sleep forever' count --json | jq -c .)"
 S "count => clock $T/clk 5" --readonly count --json >/dev/null; S "count => clock $T/clk 5" count --label a --json >/dev/null
