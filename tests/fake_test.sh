@@ -667,6 +667,119 @@ BD_AUDIT_ENABLED=1 BD_FAKE_REFUSAL_LOG="$T/aud64.log" BD_FAKE_NOW=nonsense bd -C
 is "a malformed BD_FAKE_NOW is refused here too, 64" "64" "$?"
 is "and wrote nothing" "2" "$(wc -l < "$T/aud/.beads/interactions.jsonl" | tr -d ' ')"
 
+echo "== export"
+fake_root "$T/ex"
+X() { bd -C "$T/ex" "$@"; }
+XE=$(X create --silent --type epic --title "e <&>" --labels a --metadata '{"k":"v"}')
+XK=$(X create --silent --parent "$XE" --title kid)
+XB=$(X create --silent --title blocked --deps "$XK")
+X close "$XK" --reason done >/dev/null; X comments add "$XB" "a comment" >/dev/null
+X gate create --type human --blocks "$XB" >/dev/null
+ERR=$(X export -o "$T/ex.jsonl" 2>&1 >"$T/ex.out"); RC=$?
+is "export -o exits 0" "0" "$RC"
+is "with bd's summary on stderr" "Exported 4 issues to $T/ex.jsonl" "$ERR"
+is "and nothing on stdout" "" "$(cat "$T/ex.out")"
+is "one line per issue, closed and gates included: as many as count says" "$(X count --json | jq .count)" \
+  "$(wc -l < "$T/ex.jsonl" | tr -d ' ')"
+is "each line a compact record that starts with _type" '{"_type":"issue","id":' "$(head -c 22 "$T/ex.jsonl")"
+is "HTML characters escaped, as Go does" "1" "$(grep -c 'e \\u003c\\u0026\\u003e' "$T/ex.jsonl")"
+is "comments ride along; parent does not" "a comment|null|1" \
+  "$(jq -r --arg b "$XB" 'select(.id == $b) | "\(.comments[0].text)|\(.parent)|\(.comment_count)"' "$T/ex.jsonl")"
+is "dependencies list every link, the counts only blocking ones" "parent-child 0 1" \
+  "$(jq -r --arg k "$XK" 'select(.id == $k) | "\(.dependencies[0].type) \(.dependency_count) \(.dependent_count)"' "$T/ex.jsonl")"
+is "the file is 0644" "644" "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$T/ex.jsonl")"
+is "no temp file is left beside it" "" "$(ls -a "$T" | grep '^\.~')"
+is "without -o the same lines go to stdout" "$(cat "$T/ex.jsonl")" "$(X export 2>/dev/null)"
+is "-o '' is stdout too" "$(cat "$T/ex.jsonl")" "$(X export -o '' 2>/dev/null)"
+is "--json changes nothing: JSONL, the summary on stderr" "0 " "$(X export --json -o "$T/ex2.jsonl" >"$T/ex.out" 2>/dev/null; echo "$? $(cat "$T/ex.out")")"
+mkdir -p "$T/excwd"
+(cd "$T/excwd" && bd -C "$T/ex" export --output=rel.jsonl 2>/dev/null)
+[[ -s "$T/excwd/rel.jsonl" && ! -e "$T/ex/rel.jsonl" ]]; check "a relative -o is the cwd's, not -C's, as in bd" $?
+ERR=$(X export -o "$T/nope/x.jsonl" 2>&1 >/dev/null); RC=$?
+is "an unwritable path is exit 1" "1" "$RC"
+# Go cleans the directory, so a // in $T is one / in the message.
+WANT='^Error: failed to create output file: atomicfile: create temp: open /[^ ]*[^/]/nope/\.~x\.jsonl\.[0-9]+: no such file or directory$'
+[[ "$ERR" =~ $WANT && "$ERR" != *//* ]]; check "in bd's words" $? "$ERR"
+is "under --json the error is JSON on stdout" "1 true" \
+  "$(OUT=$(X export --json -o "$T/nope/x.jsonl" 2>/dev/null); echo "$? $(jq '.error | startswith("failed to create output file")' <<<"$OUT")")"
+ERR=$(X export -o 2>&1); RC=$?
+is "-o with no value is exit 1, in bd's words" "1 Error: flag needs an argument: 'o' in -o" "$RC $ERR"
+is "export is a read: --readonly passes" "0" "$(X --readonly export -o "$T/ex3.jsonl" 2>/dev/null; echo $?)"
+for bad in "--all" "--include-memories" "--scrub" "-oFILE" "x"; do
+  BD_FAKE_REFUSAL_LOG="$T/ex64.log" X export $bad >/dev/null 2>&1; is "export $bad is 64" "64" "$?"
+done
+if mkdir -p "$HOME/.bd-fake-never-$$" 2>/dev/null; then
+  BD_FAKE_REFUSAL_LOG="$T/ex97.log" X export -o "$HOME/.bd-fake-never-$$/x.jsonl" >/dev/null 2>&1
+  is "-o outside BD_FAKE_ALLOWED_ROOTS is refused, 97" "97" "$?"
+  [[ ! -e "$HOME/.bd-fake-never-$$/x.jsonl" ]]; check "and writes nothing" $?
+  rmdir "$HOME/.bd-fake-never-$$"
+fi
+fake_root "$T/ex0"
+is "an empty store exports 0 issues to an empty file" "Exported 0 issues to $T/ex0.jsonl|0" \
+  "$(bd -C "$T/ex0" export -o "$T/ex0.jsonl" 2>&1)|$(wc -c < "$T/ex0.jsonl" | tr -d ' ')"
+
+echo "== flatten"
+fake_root "$T/fl"
+FLB() { bd -C "$T/fl" "$@"; }
+fc() { FLB flatten --dry-run --json | jq .commit_count; }
+is "a new store is at one commit" "1" "$(fc)"
+is "so a dry run would not flatten it" "false" "$(FLB flatten --dry-run --json | jq .would_flatten)"
+has "and says so" "Already flat (1 commit). Nothing to do." "$(FLB flatten --dry-run)"
+is "--force on it is bd's 'already flat', exit 0" '0 {"commit_count":1,"message":"already flat","schema_version":1,"success":true}' \
+  "$(OUT=$(FLB flatten --force --json); echo "$? $(jq -c . <<<"$OUT")")"
+FI=$(FLB create --silent --title one)
+is "each write is one commit" "2" "$(fc)"
+FLB update "$FI" --status in_progress >/dev/null; FLB note "$FI" hi >/dev/null; FLB show "$FI" --json >/dev/null
+is "and a read is none" "4" "$(fc)"
+FLB update "$FI" >/dev/null; FLB gate resolve nope >/dev/null 2>&1
+is "nor a write that changed nothing" "4" "$(fc)"
+mkdir -p "$T/fl80"; (cd "$T/fl80" && BD_FAKE_COMMITS=80 bd init --quiet --prefix f)
+F8() { bd -C "$T/fl80" "$@"; }
+F8 create --silent --title kept >/dev/null
+BEFORE=$(F8 list --json --all)
+is "BD_FAKE_COMMITS starts init at that count" '{"commit_count":81,"dry_run":true,"initial_hash":"bdfake00000000000000000000000000","remote_refs":null,"schema_version":1,"size_before_bytes":0,"tags":null,"would_flatten":true}' \
+  "$(F8 flatten --dry-run --json | jq -c .)"
+is "the dry run as text" $'DRY RUN — Flatten preview\n\n  Commits:        81\n  Initial commit: bdfake00000000000000000000000000\n\n  Would squash 81 commits into 1.\n  Run with --force to proceed.' \
+  "$(F8 flatten --dry-run)"
+ERR=$(F8 flatten 2>&1 >/dev/null); RC=$?
+is "neither flag is exit 1, with bd's hint" $'1 Error: would squash 81 commits into 1 (irreversible)\nHint: Use --force to confirm or --dry-run to preview.' "$RC $ERR"
+is "under --json it is a JSON error on stdout" '1 {"error":"would squash 81 commits into 1 (irreversible)","hint":"Use --force to confirm or --dry-run to preview.","schema_version":1}' \
+  "$(OUT=$(F8 flatten --json 2>/dev/null); echo "$? $(jq -c . <<<"$OUT")")"
+is "--force=false is neither flag" "1" "$(F8 flatten --force=false >/dev/null 2>&1; echo $?)"
+is "--dry-run --force is the dry run" "true 81" "$(F8 flatten --dry-run --force --json | jq -r '"\(.dry_run) \(.commit_count)"')"
+ERR=$(F8 --readonly flatten --force 2>&1 >"$T/fl.out"); RC=$?
+is "--readonly flatten --force is refused" "1 Error: operation 'flatten' is not allowed in read-only mode" "$RC $ERR"
+is "with nothing on stdout" "" "$(cat "$T/fl.out")"
+is "so is neither flag under BD_READONLY" "1" "$(BD_READONLY=1 F8 flatten >/dev/null 2>&1; echo $?)"
+is "a dry run is a read: --readonly passes" "81" "$(F8 --readonly flatten --dry-run --json | jq .commit_count)"
+is "--force --json" '{"commits_after":1,"commits_before":81,"elapsed_ms":0,"freed_bytes":0,"gc_mode":"full","remote_refs_pruned":null,"schema_version":1,"size_after_bytes":0,"size_before_bytes":0,"success":true,"tags_anchoring":null}' \
+  "$(F8 flatten --force --json | jq -c .)"
+is "leaves the root commit and the squash, as bd's log counts them" "2" "$(bd -C "$T/fl80" flatten --dry-run --json | jq .commit_count)"
+is "and every issue as it was" "$BEFORE" "$(F8 list --json --all)"
+is "-f is --force" "2" "$(F8 flatten -f --json | jq .commits_before)"
+is "--force as text" $'Flattening 2 commits...\n  Running full Dolt GC (all generations; can take minutes on large stores)...\n✓ Flattened 2 commits → 1\n  Store: 0 B → 0 B (freed 0 B)\n  Time: 0s' \
+  "$(F8 flatten --force)"
+mkdir -p "$T/fls"; (cd "$T/fls" && BD_FAKE_COMMITS=5 bd init --quiet --prefix s --server --external)
+is "a store init'ed with --server has no sizes, as bd against a server measures none" '["commit_count","dry_run","initial_hash","remote_refs","schema_version","tags","would_flatten"]' \
+  "$(bd -C "$T/fls" flatten --dry-run --json | jq -c keys)"
+is "after --force either" "false" "$(bd -C "$T/fls" flatten --force --json | jq 'has("size_before_bytes") or has("freed_bytes")')"
+is "nor a Store line in the text" "0" "$(bd -C "$T/fls" flatten --force | grep -c Store:)"
+for bad in 0 -1 abc 1.5 " 3"; do
+  mkdir -p "$T/flbad"; rm -f "$T/flbad/.bd-fake.json"
+  (cd "$T/flbad" && BD_FAKE_REFUSAL_LOG="$T/fl64.log" BD_FAKE_COMMITS="$bad" bd init --quiet >/dev/null 2>&1)
+  is "BD_FAKE_COMMITS='$bad' is refused, 64" "64" "$?"
+done
+[[ ! -e "$T/flbad/.bd-fake.json" ]]; check "and makes no store" $?
+for bad in "x --force" "--all" "--force -v"; do
+  BD_FAKE_REFUSAL_LOG="$T/fl64.log" F8 flatten $bad >/dev/null 2>&1; is "flatten $bad is 64" "64" "$?"
+done
+BD_FAKE_REFUSAL_LOG="$T/fl97.log" bd -C "$T/nostore" flatten --dry-run >/dev/null 2>&1
+is "a root with no store is 97" "97" "$?"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); del d["commits"]; json.dump(d, open(sys.argv[1], "w"))' "$T/fl/.bd-fake.json"
+is "a store from before 0.2.4 reads as one commit" "1" "$(fc)"
+FLB note "$FI" again >/dev/null
+is "and counts on from there" "2" "$(fc)"
+
 echo "== a required contract cannot be skipped"
 # CI sets BD_FAKE_REQUIRE_CONTRACT=1, so a broken bd or dolt install fails the run
 # instead of passing it on the fake's own tests alone.

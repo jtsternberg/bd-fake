@@ -78,6 +78,20 @@ errstep() { # <label> <cmd...>: a step whose compared text is the first `Error:`
   printf '### %s rc=%s\n%s\n' "$label" "$rc" "$(grep -m1 '^Error:' <<<"$err")"
   return "$rc"
 }
+jsonlstep() { # <label> <cmd...>: JSONL on stdout, compared as one array
+  local label="$1" out rc; shift
+  out=$("$@" 2>/dev/null); rc=$?
+  printf '### %s rc=%s\n%s\n' "$label" "$rc" "$(jq -sc . <<<"$out")"
+  return "$rc"
+}
+flatstep() { # <label> <cmd...>: stdout and stderr, with flatten's counts, hash, sizes and time masked
+  local label="$1" out rc; shift
+  out=$("$@" 2>&1); rc=$?
+  printf '### %s rc=%s\n' "$label" "$rc"
+  sed -E 's/[0-9]+ commits/N commits/g; s/(Commits: +)[0-9]+/\1N/; s/(Initial commit: ).*/\1<hash>/;
+    s/(Store: ).*/\1<sizes>/; s/(Time: ).*/\1<time>/' <<<"$out"
+  return "$rc"
+}
 calls() { # <root>
   local R="$1" E T1 T2 T3 T4 T5 G H X J1 J2 J3 J4 J6 J7 G3
   B() { bd -C "$R" "$@"; }
@@ -271,7 +285,10 @@ calls() { # <root>
   step "list --limit 2" json B list --json --label lim --limit 2
   step "ready --limit 2" json B ready --json --label lim --limit 2
   step "list everything" json B list --all --limit 0 --json
-  for i in $(seq 1 55); do B create --silent --type task --priority 3 --title "bulk $i" --labels bulk >/dev/null 2>&1; done
+  # Named, because export compares them one by one.
+  for i in $(seq 1 55); do
+    echo "### id BULK$i $(B create --silent --type task --priority 3 --title "bulk $i" --labels bulk 2>/dev/null)"
+  done
   step "list past 50 rows, captured" count B list --json --label bulk --all
   # count: every issue, closed and gates included; the groups are sorted by name.
   step "count" json B count --json
@@ -300,6 +317,28 @@ calls() { # <root>
   step "count by status=false" json B count --by-status=false --json
   step "count by two groupings" json B count --by-status --by-type --json
   step "count --status needs a value" rc B count --status
+  # export: one JSON line per issue, closed and gates included, so as many lines as count says.
+  # The summary is on stderr. A relative -o is the caller's cwd's, not -C's.
+  jsonlstep "export to stdout" B export
+  jsonlstep "export --json to stdout is still JSONL" B export --json
+  OUT=$(B export -o "$R/export.jsonl" 2>&1 >/dev/null); RC=$?
+  printf '### export -o rc=%s\n%s\n' "$RC" "${OUT//$R/<R>}"
+  printf '### export -o, its lines rc=0\n%s\n' "$(jq -sc . "$R/export.jsonl")"
+  printf '### export -o, as many lines as count rc=0\n%s\n' \
+    "$([[ "$(wc -l < "$R/export.jsonl" | tr -d ' ')" == "$(B count --json | jq .count)" ]] && echo same)"
+  mkdir -p "$R.cwd"
+  OUT=$(in_dir "$R.cwd" bd -C "$R" export --output=export2.jsonl 2>&1 >/dev/null); RC=$?
+  printf '### export --output= a relative path rc=%s\n%s\n' "$RC" "$OUT"
+  printf '### and it lands in the cwd, not under -C rc=0\n%s\n' \
+    "$(cmp -s "$R/export.jsonl" "$R.cwd/export2.jsonl" && [[ ! -e "$R/export2.jsonl" ]] && echo same)"
+  OUT=$(B export -o "" 2>&1 >/dev/null); RC=$?
+  printf '### export -o empty is stdout rc=%s\n%s\n' "$RC" "$OUT"
+  step "export --json -o prints nothing on stdout" json B export --json -o "$R/export3.jsonl"
+  step "export -o an unwritable path" 'jq:.error | sub("[.][0-9]+:"; ".N:")' B export --json -o "$T/nope/x.jsonl"
+  OUT=$(B export -o "$T/nope/x.jsonl" 2>&1 >/dev/null); RC=$?
+  printf '### export -o an unwritable path, as text rc=%s\n%s\n' "$RC" "$(sed -E 's/[.][0-9]+:/.N:/' <<<"$OUT")"
+  step "export -o needs a value" rc B export -o
+  step "readonly export" rc B --readonly export -o "$R/export4.jsonl"
   # count's date filters. A bound is strict on both sides (after is >, before is <), compared
   # at whole seconds (a fraction on the bound is dropped), and a bare date is local midnight.
   # The clocks here are the real ones, so the bounds are read off the issues: the same
@@ -518,6 +557,29 @@ print(t.strftime("%Y-%m-%dT%H:%M:%S") + sys.argv[3])' "$1" "$2" "${3:-Z}"; }
     printf '### order: %s rc=0\n' "${pair%%:*}"
     B gate list --json | jq -c --arg a "$GA" --arg b "$GB" --arg c "$GC" "${pair#*:}"
   done
+  # flatten, last: the commit count before one is whatever bd made it, so only its type is
+  # compared; after one it is the root commit and the squash, 2 on both sides.
+  step "flatten --dry-run --json" 'jq:{keys: keys, dry_run, would_flatten, remote_refs, tags, n: (.commit_count | type), h: (.initial_hash | test("^[0-9a-v]{32}$")), s: (.size_before_bytes | type)}' \
+    B flatten --dry-run --json
+  flatstep "flatten --dry-run" B flatten --dry-run
+  step "flatten, neither flag" 'jq:{keys: keys, error: (.error | sub("[0-9]+"; "N")), hint}' B flatten --json
+  flatstep "flatten, neither flag, as text" B flatten
+  step "flatten --force=false" rc B flatten --force=false
+  errstep "readonly flatten --force" B --readonly flatten --force
+  errstep "readonly flatten, neither flag" B --readonly flatten
+  step "readonly flatten --force --json prints nothing on stdout" json B --readonly flatten --force --json
+  step "readonly flatten --dry-run reads" 'jq:.dry_run' B --readonly flatten --dry-run --json
+  step "flatten --dry-run --force is the dry run" 'jq:.dry_run' B flatten --dry-run --force --json
+  step "count before the flatten" json B count --json
+  step "flatten --force --json" 'jq:{keys: keys, success, commits_after, gc_mode, remote_refs_pruned, tags_anchoring, n: (.commits_before | type), t: (.elapsed_ms | type), s: ([.size_before_bytes, .size_after_bytes, .freed_bytes] | map(type))}' \
+    B flatten --force --json
+  step "count after it" json B count --json
+  step "flatten leaves two commits" 'jq:{commit_count, would_flatten}' B flatten --dry-run --json
+  step "flatten again, as text" first B flatten --force
+  flatstep "flatten again, every line" B flatten --force
+  step "flatten -f --json" 'jq:.commits_before' B flatten -f --json
+  B create --silent --title "after the flatten" >/dev/null 2>&1
+  step "one create after it is one commit" 'jq:.commit_count' B flatten --dry-run --json
 }
 
 # BEADS_DIR or BEADS_DB in the caller's env would point the real bd at a store of
@@ -539,7 +601,8 @@ VOLATILE = {"created_at", "updated_at", "closed_at", "started_at", "owner", "cre
 SORTED = {"list phases", "list by metadata", "list leaves gates out", "list without --all",
           "list everything", "gate list", "gate list after", "list by a numeric and a boolean value",
           "readonly list", "readonly list, flag after -C", "readonly list, flag last",
-          "readonly list --limit 0 --all", "readonly ready"}
+          "readonly list --limit 0 --all", "readonly ready", "export to stdout",
+          "export --json to stdout is still JSONL", "export -o, its lines"}
 text = open(sys.argv[1]).read()
 ids = re.findall(r"^### id (\S+) (\S+)$", text, re.M)
 for name, ident in sorted(ids, key=lambda p: -len(p[1])):

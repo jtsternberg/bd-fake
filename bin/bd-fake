@@ -16,6 +16,8 @@ Environment:
                          unsupported (64) call.
   BD_FAKE_NOW            a fixed clock, YYYY-MM-DDTHH:MM:SSZ: every timestamp the fake
                          writes is this instead of the time. Not a bd variable.
+  BD_FAKE_COMMITS        the commit count `init` starts a store at (default 1), for
+                         flatten. Not a bd variable.
   BD_FAKE_REFUSAL_LOG    when set, each refused or unsupported call is appended to it as
                          one text line, so a harness can fail a case on a non-empty file
                          even when the caller swallowed the exit code.
@@ -37,7 +39,7 @@ except ImportError:
     _json = None
 
 VERSION = "1.3.0 (bd-fake)"
-PACKAGE_VERSION = "0.2.3"  # package.json's; fake_test.sh holds them equal
+PACKAGE_VERSION = "0.2.4"  # package.json's; fake_test.sh holds them equal
 ACTOR = "bd-fake"
 OWNER = "bd-fake@example.invalid"
 STORE = ".bd-fake.json"
@@ -132,6 +134,13 @@ class ReadOnly(Fail):
     """A write under --readonly. bd prints it as plain text on stderr, even under --json."""
 
 
+class HintFail(Fail):
+    """bd's error with a hint: `Hint:` on its own stderr line, or a "hint" key under --json."""
+    def __init__(self, msg, hint):
+        Fail.__init__(self, msg)
+        self.hint = hint
+
+
 ARGV = sys.argv[1:]
 READONLY = False  # read-only mode, settled by resolve_readonly once the root is known
 READONLY_FLAG = None  # --readonly[=bool] as given, the last one; None when not given
@@ -183,7 +192,11 @@ SPECS = {
               "created-after": "str", "created-before": "str", "closed-after": "str",
               "closed-before": "str"},
     "audit record": {"kind": "str", "issue-id": "str", "response": "str", "tool-name": "str"},
+    "export": {"json": "bool", "output": "str"},
+    "flatten": {"json": "bool", "dry-run": "bool", "force": "bool"},
 }
+# The one-letter forms bd has for these, taken only as a word of their own (`-o FILE`, not `-oFILE`).
+SHORTS = {"export": {"o": "output"}, "flatten": {"f": "force"}}
 SUBVERBS = {"gate": ("create", "resolve", "list"), "dep": ("add", "remove"),
             "audit": ("record",), "comments": ("add",)}
 
@@ -276,8 +289,11 @@ def parse(verb, args):
         if a == "--":
             pos.extend(args[i + 1:])
             break
-        if a.startswith("--") and len(a) > 2:
-            name, eq, val = a[2:].partition("=")
+        short = SHORTS.get(verb, {}).get(a[1:]) if a[:1] == "-" and a[1:2] != "-" else None
+        if short and spec[short] != "bool" and i + 1 >= len(args):
+            raise Fail("flag needs an argument: '%s' in %s" % (a[1:], a))
+        if short or (a.startswith("--") and len(a) > 2):
+            name, eq, val = (short, "", "") if short else a[2:].partition("=")
             kind = spec.get(name)
             if kind is None:
                 unsupported("flag --%s for '%s'" % (name, verb))
@@ -367,10 +383,14 @@ def guarded_root(d):
     if not os.path.isdir(d):
         deny("no such directory: %s" % d)
     r = os.path.realpath(d)
-    for base in allowed_roots():
-        if os.path.isdir(base) and r.startswith(os.path.realpath(base).rstrip("/") + "/"):
-            return r
+    if fenced_in(r):
+        return r
     deny("%s is outside BD_FAKE_ALLOWED_ROOTS (%s)" % (r, ":".join(allowed_roots())))
+
+
+def fenced_in(r):
+    return any(os.path.isdir(base) and r.startswith(os.path.realpath(base).rstrip("/") + "/")
+               for base in allowed_roots())
 
 
 # --- the store ---------------------------------------------------------------
@@ -385,7 +405,10 @@ class Store:
         self.issues = self.d["issues"]
         self.deps = self.d["deps"]
 
-    def save(self):
+    def save(self, commit=True):
+        # bd commits to dolt on every write; `commits` stands in for that history, for flatten.
+        if commit:
+            self.d["commits"] = self.d.get("commits", 1) + 1
         tmp = "%s.%d.tmp" % (self.path, os.getpid())
         with open(tmp, "w") as f:
             json.dump(self.d, f, separators=(",", ":"))
@@ -529,11 +552,19 @@ def open_store(root, write, gated=True):
 
 
 # --- rendering ---------------------------------------------------------------
-def dumps(obj):
+def go_escape(s):
     # Go's encoder escapes these; jq reads either spelling, but a grep of raw output would not.
-    s = json.dumps(obj, indent=2, ensure_ascii=False)
     return (s.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
             .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
+def dumps(obj):
+    return go_escape(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def compact(obj):
+    """Go's json.Marshal: one line, no spaces."""
+    return go_escape(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
 def out_json(obj):
@@ -589,20 +620,25 @@ def show_row(st, i):
     return o
 
 
-def list_row(st, i):
+def list_row(st, i, comments=False):
+    """comments=True: export's record, which carries the comments and no parent."""
     o = base(i)
     deps = [d for d in st.deps if d["issue_id"] == i["id"]]
     if deps:
         o["dependencies"] = [{"issue_id": d["issue_id"], "depends_on_id": d["depends_on_id"],
                               "type": d["type"], "created_at": d["created_at"],
                               "created_by": ACTOR, "metadata": "{}"} for d in deps]
+    if comments:
+        cs = [c for c in st.d["comments"] if c["issue_id"] == i["id"]]
+        if cs:
+            o["comments"] = cs
     # list counts blocking links only; show counts every link.
     o["dependency_count"] = sum(1 for d in deps if d["type"] == "blocks")
     o["dependent_count"] = sum(1 for d in st.deps
                                if d["depends_on_id"] == i["id"] and d["type"] == "blocks")
     o["comment_count"] = comment_count(st, i["id"])
     p = st.parent_of(i["id"])
-    if p:
+    if p and not comments:
         o["parent"] = p
     return o
 
@@ -713,6 +749,9 @@ def v_version(root, o, p):
 
 
 def v_init(root, o, p):
+    commits = os.environ.get("BD_FAKE_COMMITS") or "1"
+    if not (commits.isascii() and commits.isdigit() and int(commits) >= 1):
+        unsupported("BD_FAKE_COMMITS=%s: want a whole number, 1 or more" % commits)
     store = os.path.join(root, STORE)
     if os.path.isfile(store):
         if not o.get("quiet"):
@@ -751,7 +790,7 @@ def v_init(root, o, p):
     tmp = store + ".%d.tmp" % os.getpid()
     with open(tmp, "w") as f:
         json.dump({"prefix": prefix, "seq": 0, "issues": {}, "deps": [], "comments": [],
-                   "children": {}}, f)
+                   "children": {}, "commits": int(commits), "server": bool(o.get("server"))}, f)
     os.replace(tmp, store)
     if not o.get("quiet"):
         print("✓ bd initialized successfully!\n\n  Backend: fake\n  Issue prefix: %s" % prefix)
@@ -1311,6 +1350,99 @@ def v_audit_record(root, o, p):
     print(e["id"])
 
 
+def go_err(e):
+    s = e.strerror or str(e)
+    return s[:1].lower() + s[1:]  # Go's syscall errors are C's strerror, lower-cased
+
+
+def v_export(root, o, p):
+    out = o.get("output")
+    path = None
+    if out:
+        # Relative to the caller's cwd, not to -C: bd 1.3.0 does not chdir for -o.
+        path = os.path.abspath(out)
+        parent = os.path.dirname(path)
+        # Before the store opens, so a seam cannot answer a write outside the fence.
+        if os.path.isdir(parent) and not fenced_in(os.path.join(os.path.realpath(parent),
+                                                                os.path.basename(path))):
+            deny("export -o %s is outside BD_FAKE_ALLOWED_ROOTS (%s)" % (path, ":".join(allowed_roots())))
+    st = open_store(root, False)
+    # Every issue, closed and gates included: the line count is `count`'s.
+    rows = list(st.issues.values())
+    order_rows(rows, True)
+    text = "".join(compact(dict([("_type", "issue")] + list(list_row(st, i, True).items()))) + "\n"
+                   for i in rows)
+    if not path:
+        sys.stdout.write(text)
+        return
+    # bd's atomicfile: a temp file beside the target, renamed over it.
+    tmp_name = ".~%s.%d" % (os.path.basename(out), int.from_bytes(os.urandom(4), "big"))
+    # Go cleans the directory part (`a//b` is `a/b`, none is `.`) before naming the temp file.
+    tmp, shown = os.path.join(parent, tmp_name), os.path.normpath(os.path.dirname(out)) + "/" + tmp_name
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as e:
+        raise Fail("failed to create output file: atomicfile: create temp: open %s: %s" % (shown, go_err(e)))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise Fail("failed to finalize export file: %s" % go_err(e))
+    # On stderr, as bd prints it: stdout stays clean for JSONL.
+    sys.stderr.write("Exported %d issues to %s\n" % (len(rows), out))
+
+
+FLAT_HASH = "bdfake" + "0" * 26  # the fake's "initial commit": dolt's 32 base32 characters
+FLAT_ROOT = 2  # what a flatten leaves: dolt's root commit and the squash, as bd's log counts them
+
+
+def v_flatten(root, o, p):
+    dry = o.get("dry-run")
+    st = open_store(root, not dry)  # bd checks read-only first, but not for --dry-run
+    n = st.d.get("commits", 1)
+    # bd measures the store only when it is embedded; against a server it leaves the sizes out.
+    sized = not st.d.get("server")
+    if dry:
+        if o.get("json"):
+            out_reply(dict({"commit_count": n, "dry_run": True, "initial_hash": FLAT_HASH, "remote_refs": None,
+                            "tags": None, "would_flatten": n > 1}, **({"size_before_bytes": 0} if sized else {})))
+            return
+        print("DRY RUN — Flatten preview\n\n  Commits:        %d\n  Initial commit: %s\n" % (n, FLAT_HASH))
+        print("  Already flat (1 commit). Nothing to do." if n <= 1 else
+              "  Would squash %d commits into 1.\n  Run with --force to proceed." % n)
+        return
+    if n <= 1:
+        # bd's own source (cmd/bd/flatten.go); no bd store is ever at one commit to probe.
+        if o.get("json"):
+            out_reply({"commit_count": n, "message": "already flat", "success": True})
+        else:
+            print("Already flat (1 commit). Nothing to do.")
+        return
+    if not o.get("force"):
+        raise HintFail("would squash %d commits into 1 (irreversible)" % n,
+                       "Use --force to confirm or --dry-run to preview.")
+    st.d["commits"] = FLAT_ROOT
+    st.save(commit=False)
+    if o.get("json"):
+        sizes = {"freed_bytes": 0, "size_after_bytes": 0, "size_before_bytes": 0} if sized else {}
+        out_reply(dict({"commits_after": 1, "commits_before": n, "elapsed_ms": 0, "gc_mode": "full",
+                        "remote_refs_pruned": None, "success": True, "tags_anchoring": None}, **sizes))
+        return
+    print("Flattening %d commits...\n  Running full Dolt GC (all generations; can take minutes on large stores)...\n"
+          "✓ Flattened %d commits → 1" % (n, n))
+    if sized:
+        print("  Store: 0 B → 0 B (freed 0 B)")
+    print("  Time: 0s")
+
+
 # What each verb refuses (64) for its flags and arguments, checked before any seam
 # applies so that no seam can answer a call bd-fake refuses. A check may not touch the
 # store, except show's: a missing id is bd's own "not found" (1), which it answers first.
@@ -1375,10 +1507,18 @@ def chk_audit_record(root, o, p):
         unsupported("audit record with positional arguments")
 
 
+def chk_no_positional(verb):
+    def chk(root, o, p):
+        if p:
+            unsupported("%s with positional arguments (bd ignores them)" % verb)
+    return chk
+
+
 CHECKS = {"show": chk_show, "list": chk_list, "ready": chk_ready, "count": chk_count,
           "delete": chk_delete,
           "create": chk_create, "gate create": chk_gate_create, "gate list": chk_gate_list,
-          "audit record": chk_audit_record}
+          "audit record": chk_audit_record, "export": chk_no_positional("export"),
+          "flatten": chk_no_positional("flatten")}
 
 
 VERBS = {
@@ -1390,6 +1530,7 @@ VERBS = {
     "dep add": lambda r, o, p: v_dep(r, o, p, True),
     "dep remove": lambda r, o, p: v_dep(r, o, p, False),
     "ready": v_ready, "count": v_count, "audit record": v_audit_record,
+    "export": v_export, "flatten": v_flatten,
 }
 
 
@@ -1824,7 +1965,8 @@ def seam_apply(root, fire, args):
 
 
 # Verbs whose refusals bd prints, under --json, as a JSON error on stdout.
-JSON_ERRORS = {"close", "note", "comments add", "dep add", "dep remove", "gate create"}
+JSON_ERRORS = {"close", "note", "comments add", "dep add", "dep remove", "gate create", "export",
+               "flatten"}
 CALL = {}
 
 
@@ -1889,9 +2031,11 @@ def run():
     except Fail as e:
         if CALL.get("json") and not isinstance(e, ReadOnly) and (
                 CALL.get("verb") in JSON_ERRORS or isinstance(e, CountError)):
-            out_json({"error": str(e), "schema_version": 1})
+            out_reply(dict({"error": str(e)}, **({"hint": e.hint} if isinstance(e, HintFail) else {})))
         else:
             sys.stderr.write("Error: %s\n" % e)
+            if isinstance(e, HintFail):
+                sys.stderr.write("Hint: %s\n" % e.hint)
         return 1
     except BrokenPipeError:
         return 141

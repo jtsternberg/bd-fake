@@ -330,6 +330,38 @@ is "and a seam on a read fires" "3" "$(S 'list => fail 3' list --json >/dev/null
 cp "$T/cfg.orig" "$R/.beads/config.yaml"
 : > "$BD_FAKE_REFUSAL_LOG"
 
+echo "== export and flatten are matched like any verb"
+ERR=$(S 'flatten --force => fail 1 boom' flatten --force 2>&1 >/dev/null); RC=$?
+is "flatten --force => fail 1 boom fails it" "1 boom" "$RC $ERR"
+is "and the store's commit count is untouched" "$(B flatten --dry-run --json | jq .commit_count)" \
+  "$(S 'flatten --force => fail 1 boom' flatten --force >/dev/null 2>&1; B flatten --dry-run --json | jq .commit_count)"
+is "flatten --dry-run is not matched by it" "true" "$(S 'flatten --force => fail 1 boom' flatten --dry-run --json | jq .dry_run)"
+is "flatten *--dry-run* => reply" '{"commit_count":80}' "$(S 'flatten *--dry-run* => reply {"commit_count":80}' flatten --dry-run --json)"
+is "flatten -f matches by its own spelling" "3" "$(S 'flatten -f => fail 3' flatten -f >/dev/null 2>&1; echo $?)"
+is "export -o => fail" "4" "$(S 'export -o * => fail 4' export -o "$T/x.jsonl" >/dev/null 2>&1; echo $?)"
+[[ ! -e "$T/x.jsonl" ]]; check "and wrote no file" $?
+is "export --output => reply" "hi" "$(S 'export --output * => reply hi' export --output "$T/x.jsonl" 2>/dev/null)"
+OUT=$(SX 'flatten => sleep forever' flatten --force --json 2>&1 >/dev/null & p=$!; sleep 1; if kill -0 $p 2>/dev/null; then echo hung; kill $p; wait $p 2>/dev/null; else echo returned; fi)
+is "flatten => sleep forever hangs for a timeout to kill" "hung" "$OUT"
+S "export => clock $T/clk2 5" export >/dev/null; S "flatten => clock $T/clk2 5" flatten --dry-run >/dev/null
+is "and clock moves" "10" "$(cat "$T/clk2")"
+for rule in 'flatten --all => fail 3' 'export --all => fail 3' 'export --include-memories => fail 3' 'flaten => fail 3'; do
+  BD_FAKE_REFUSAL_LOG="$T/ef.log" S "$rule" list --json >/dev/null 2>&1
+  is "'$rule' can never fire: 64" "64" "$?"
+done
+BD_FAKE_REFUSAL_LOG="$T/ef.log" S 'export => reply x' export --all >/dev/null 2>&1
+is "no seam answers an export flag bd-fake refuses" "64" "$?"
+BD_FAKE_REFUSAL_LOG="$T/ef.log" S 'flatten => reply x' flatten x --force >/dev/null 2>&1
+is "nor a flatten with a positional" "64" "$?"
+mkdir -p "$T/empty3"
+BD_FAKE_REFUSAL_LOG="$T/ef.log" BD_FAKE_SEAMS='flatten => reply {}' bd -C "$T/empty3" flatten --force >/dev/null 2>&1
+is "nor a flatten on a root with no store, 97" "97" "$?"
+BD_FAKE_REFUSAL_LOG="$T/ef.log" BD_FAKE_SEAMS='export => reply {}' bd -C "$R" export -o "$HOME/.bd-fake-never-$$.jsonl" >/dev/null 2>&1
+is "nor an export -o outside the fence, 97" "97" "$?"
+[[ ! -e "$HOME/.bd-fake-never-$$.jsonl" ]]; check "which wrote nothing" $?
+is "a seam answers a --readonly flatten --force, bd's own refusal" "3" \
+  "$(S 'flatten => fail 3' --readonly flatten --force >/dev/null 2>&1; echo $?)"
+
 echo "== no seams, no re or json import cost"
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
   OUT=$(python3 -X importtime -IS "$BD_FAKE" -C "$R" list --json 2>&1 >/dev/null | grep -E '\| +(re|json|fnmatch|shlex)$')

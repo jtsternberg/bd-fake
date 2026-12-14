@@ -9,10 +9,10 @@ Requires `python3` (3.7+) at runtime. Stdlib only. macOS 12+ or Linux with coreu
 ## Install
 
 ```sh
-npm install -g github:jtsternberg/bd-fake#v0.2.3   # or: npm install -D github:jtsternberg/bd-fake#v0.2.3
+npm install -g github:jtsternberg/bd-fake#v0.2.4   # or: npm install -D github:jtsternberg/bd-fake#v0.2.4
 ```
 
-Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.3`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
+Composer installs from the same tag once the repo is listed as a `vcs` repository in your `composer.json`; then `composer require --dev jtsternberg/bd-fake:v0.2.4`. The package is on neither the npm registry nor Packagist, by choice: GitHub is the only distribution until a consumer needs a registry.
 
 Pin a tag: a bare `github:jtsternberg/bd-fake` installs whatever `main` is. Either installer puts a `bd-fake` command in `node_modules/.bin/` or `vendor/bin/`.
 
@@ -44,6 +44,7 @@ Composer's `vendor/bin/bd-fake` is a shell proxy, so symlink `vendor/jtsternberg
 | `BD_FAKE_REFUSAL_LOG` | When set, each refused or unsupported call appends one text line here. A harness that fails a test on a non-empty file catches the call even when the caller swallowed the exit code. |
 | `BD_AUDIT_ENABLED` | As in bd: `audit record` is refused without it. |
 | `BD_FAKE_NOW` | Fake-only, not a bd variable. A fixed clock, `YYYY-MM-DDTHH:MM:SSZ` (nothing else: no fraction, no offset): every timestamp a call writes (`created_at`, `updated_at`, `closed_at`, `started_at`, comments, links) is this instead of the time, and so is `audit record`'s (with six zero decimals, the shape bd writes). How a test gives `count`'s date filters issues of different ages: `BD_FAKE_NOW=2026-03-10T12:00:00Z bd create …`, then `close` at another value. `list`, `gate list` and `ready` order by `created_at`, as bd does, so a stamp older than an earlier issue's sorts older. A malformed value exits **64**, writing nothing. Empty is unset. |
+| `BD_FAKE_COMMITS` | Fake-only, not a bd variable. The commit count `init` starts a new store at, for `flatten` (default 1; a whole number, 1 or more, else **64**). See [`flatten`](#export-and-flatten). |
 | `BD_FAKE_SEAMS` | Faults and a fake clock for the code under test: see [Seams](#seams). |
 | `BD_FAKE_REAL_BD` | For `--check-schema`: the real bd to read `bd schema` from, instead of the first `bd` on PATH that is not bd-fake. |
 
@@ -78,11 +79,23 @@ BD_FAKE_SEAMS=$'list --json => on 1 sleep forever\nshow * => on 1 fail 1 databas
 
 ## `--readonly` and `count`
 
-`--readonly` is bd's global flag, valid wherever `-C` is (before the verb, after it, `--readonly=false`; the last one wins; Go's `ParseBool` spellings, anything else exits 1). Read-only mode is also on when `BD_READONLY` is in the environment or `readonly: true` is in the root's `.beads/config.yaml`, ranked flag, then env, then file. An explicit flag wins either way (`BD_READONLY=1 bd --readonly=false create` writes). A set `BD_READONLY` ends the search: a value `ParseBool` refuses (`yes`, `maybe`) is off, with no error, and the file is not consulted; an empty one is unset. The file's value is read as YAML would (`1`, `t`, `"true"`, `True` are on; `yes` is off), the key in any case; only a top-level line is read. Reads pass. A write (`create`, `update`, `close`, `delete`, `note`, `comments add`, `gate create`, `gate resolve`, `dep add`, `dep remove`) exits **1** with `Error: operation '<verb>' is not allowed in read-only mode` on stderr (`comments add` is `comment add`), nothing on stdout even under `--json`, and nothing written. bd checks it before anything else about the call, so `update <id>` with nothing to update and `delete <id>` without `--force` are refused too. `init` and `audit record` are not blocked by bd, nor by the fake. The refusal is bd's own error: a seam may answer it, but a root with no store is still **97** first.
+`--readonly` is bd's global flag, valid wherever `-C` is (before the verb, after it, `--readonly=false`; the last one wins; Go's `ParseBool` spellings, anything else exits 1). Read-only mode is also on when `BD_READONLY` is in the environment or `readonly: true` is in the root's `.beads/config.yaml`, ranked flag, then env, then file. An explicit flag wins either way (`BD_READONLY=1 bd --readonly=false create` writes). A set `BD_READONLY` ends the search: a value `ParseBool` refuses (`yes`, `maybe`) is off, with no error, and the file is not consulted; an empty one is unset. The file's value is read as YAML would (`1`, `t`, `"true"`, `True` are on; `yes` is off), the key in any case; only a top-level line is read. Reads pass. A write (`create`, `update`, `close`, `delete`, `note`, `comments add`, `gate create`, `gate resolve`, `dep add`, `dep remove`, and `flatten` without `--dry-run`) exits **1** with `Error: operation '<verb>' is not allowed in read-only mode` on stderr (`comments add` is `comment add`), nothing on stdout even under `--json`, and nothing written. bd checks it before anything else about the call, so `update <id>` with nothing to update and `delete <id>` without `--force` are refused too. `init`, `audit record`, `export` (even with `-o`) and `flatten --dry-run` are not blocked by bd, nor by the fake. The refusal is bd's own error: a seam may answer it, but a root with no store is still **97** first.
 
 `count` counts every issue in the store, closed and gates included (it has no default filter, unlike `list`). Plain: `{"count": N, "schema_version": 1}`. With one `--by-*` flag: `{"groups": [{"count": N, "group": G}, ...], "schema_version": 1, "total": N}`, groups sorted by name, `total` the matching issues (not the sum of the groups, since `--by-label` counts an issue under each label), `[]` when nothing matches. `--by-priority` names groups `P0`..`P4`; `--by-label` puts unlabeled issues under `(no labels)`. `--label` repeats or comma-separates and is AND; an empty `--status` or `--type` is no filter. Only `--json` is supported.
 
 `--created-after`, `--created-before`, `--closed-after` and `--closed-before` take a date and are ANDed with every other filter and with `--by-*`. Both ends are strict (`after` is `>`, `before` is `<`: an issue stamped exactly at the bound is out), compared in whole seconds with a fraction on the bound dropped, as bd does. `--closed-*` matches only issues that have a `closed_at`, so an open or reopened one never does. A repeated flag keeps the last; an empty value is no filter; a flag with no value exits 1. A value is **`YYYY-MM-DD`**, read as midnight in the caller's local time zone (`TZ`), or **RFC3339** (`2026-03-11T12:00:00Z`, `…-05:00`, `…+00:00`, `.5` fractions; `T` and `Z` upper case, as Go reads them). Anything else exits **64**, including values bd takes: its parser also reads `+6h`, `tomorrow`, `2026-03-11T12:00:00` and `2026-03-11 12:00:00` (local time), and natural language. `--updated-after` and `--updated-before` stay refused.
+
+## `export` and `flatten`
+
+`export` writes one JSON line per issue in the store, closed and gates included, so the line count is what `count` says. A line is bd's record: `_type: "issue"` first, then the fields `list` prints (with every dependency link, but no `parent`), then `comments` when there are any, then `dependency_count`, `dependent_count` and `comment_count`; compact, with `<`, `>` and `&` escaped as Go does. Order is `list`'s. Without `-o` (or with `-o ''`) the lines go to stdout. With `-o FILE` / `--output FILE` they go to a temp file beside it, renamed over it, mode 0644, and `Exported N issues to FILE` goes to **stderr**, stdout staying empty, `--json` or not. A relative `FILE` is the caller's cwd's, not `-C`'s, as in bd. An `-o` whose directory exists outside `BD_FAKE_ALLOWED_ROOTS` is refused (97). A directory that does not exist is bd's exit 1, `failed to create output file: atomicfile: create temp: open DIR/.~NAME.DIGITS: no such file or directory`, as a JSON error on stdout under `--json`.
+
+`flatten` reads and resets a commit counter the fake keeps in the store (`commits` in `.bd-fake.json`). It starts at 1 at `init` (or at `BD_FAKE_COMMITS`), and each call that writes the store adds 1; a read, or a write that changed nothing, adds none. Real bd's count is arbitrary: a fresh embedded `bd init` is already at 76, so a test reads the count from `flatten --dry-run --json` instead of assuming a number. `--force` leaves 2, which is what bd's log shows after a flatten (dolt's root commit and the squash), though its reply says `commits_after: 1`. To start a store at a chosen count, init it with `BD_FAKE_COMMITS=N`, or rewrite `commits` in the store.
+
+- `--dry-run [--json]`: `{commit_count, dry_run: true, initial_hash, remote_refs: null, schema_version, size_before_bytes, tags: null, would_flatten}`, or the `DRY RUN — Flatten preview` text. It is a read: `--readonly` passes, and it wins over `--force`. `initial_hash` is the constant `bdfake` + 26 zeros.
+- `--force` / `-f [--json]`: `{commits_after: 1, commits_before, elapsed_ms, freed_bytes, gc_mode: "full", remote_refs_pruned: null, schema_version, size_after_bytes, size_before_bytes, success: true, tags_anchoring: null}`, or bd's `Flattening N commits...` text. Read-only mode refuses it as any write.
+- Neither flag: exit 1, `Error: would squash N commits into 1 (irreversible)` then `Hint: Use --force to confirm or --dry-run to preview.` on stderr; under `--json`, `{error, hint, schema_version}` on stdout.
+- A store at 1 commit: the dry run says `would_flatten: false` and `Already flat (1 commit). Nothing to do.`; `--force` or neither flag exits 0 with `{commit_count: 1, message: "already flat", schema_version, success: true}`. That is bd's source (`cmd/bd/flatten.go`), not a probe: no bd store is ever at one commit, so it is not contracted.
+- Sizes and `elapsed_ms` are always 0 (`Store: 0 B → 0 B (freed 0 B)`, `Time: 0s`): fake-only values. A store init'ed with `--server` leaves the size fields and the `Store:` line out, as bd does against a server, which it cannot measure.
 
 ## Exit codes
 
@@ -98,7 +111,7 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 |---|---|---|
 | `init` | `--non-interactive --init-if-missing --skip-agents --skip-hooks --prefix --server --external --server-host --server-port --server-user --database` (exit code; the server flags are accepted and ignored) | `--quiet` |
 | `info` | text: has a `Database:` line. `--json`: its keys, `issue_count`, `schema_version` and `config`; `database_path` and `mode` are strings, but the fake's own (its JSON file, `"fake"`) | |
-| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.3`). |
+| `version`, `--version` | | Answers from any directory, fenced or not. `--bd-fake-version` prints bd-fake's own version (`bd-fake 0.2.4`). |
 | `create` | `--silent --json --no-inherit-labels --type --priority --title --description --parent --status --labels --metadata --deps`; `--json` wins over `--silent` | `--metadata @file`, `--deps blocks:<id>` (exit 64) |
 | `show <id>...` | `--json`, found, missing, and both | text (exit 64) |
 | `list` | `--json --all --label --metadata-field --parent --type`, `--limit 0` and `--limit N`; no 50-row default when stdout is not a terminal. Order: priority, then newest `created_at`, then id | the 50-row default on a terminal; text (exit 64) |
@@ -116,13 +129,16 @@ Every call may carry `-C <dir>`, `--directory <dir>` or `--directory=<dir>` (all
 | `ready` | `--json --parent --label`, `--limit N`. Order: priority, then oldest `created_at`, then id | text (exit 64) |
 | `count` | `--json --label --status --type --by-status --by-priority --by-type --by-label --created-after --created-before --closed-after --closed-before`: the plain `{count}` and grouped `{groups, total}` shapes, `--readonly`, and two `--by-*` flags (exit 1, JSON error on stdout); dates as `YYYY-MM-DD` or RFC3339, strict bounds, a bare date in the local zone | text, a date in any other form, and every other flag of bd's (`--assignee`, `--priority`, `--updated-*`, …) or a positional: exit 64 |
 | `audit record` | `--kind --issue-id --response --tool-name`, with and without `BD_AUDIT_ENABLED` | |
+| `export` | `-o --output --json`: every record, ids and timestamps normalized; to stdout and to a file; the stderr summary; a line count equal to `count`; a relative path; `-o ''`; an unwritable path; `-o` with no value; `--readonly` | `-oFILE`, `-o=FILE`, positionals (bd ignores them), and every other flag of bd's (`--all`, `--include-memories`, `--include-infra`, `--scrub`, `--exclude-owner`, `--verbose`): exit 64 |
+| `flatten` | `--dry-run --force -f --json`: the keys and value types of both replies (the count before a flatten is bd's own, so only its type), the text with counts, hash, sizes and time masked, neither flag (exit 1, hint), `--force=false`, `--dry-run --force`, `--readonly`, and exactly 2 commits after a flatten and 3 after one more `create` | a store at 1 commit (bd's source, see above); positionals (bd ignores them): exit 64 |
 
-Under `--json`, `close`, `note`, `comments add`, `dep add`, `dep remove` and `gate create` print a refusal as `{"error": ..., "schema_version": 1}` on stdout, as bd does; `update --json` puts its error object on stderr. Both are contracted.
+Under `--json`, `close`, `note`, `comments add`, `dep add`, `dep remove`, `gate create`, `export` and `flatten` print a refusal as `{"error": ..., "schema_version": 1}` on stdout, as bd does; `update --json` puts its error object on stderr. Both are contracted.
 
 The store is `<root>/.bd-fake.json`, locked with `flock` on `<root>/.bd-fake.lock`, so parallel writers do not lose each other's writes. `init` also writes `.beads/metadata.json` and `.beads/dolt-server.port` naming port 1, and `dolt.auto-start: false` in `.beads/config.yaml`: a real bd that ends up pointed at a fake root gets "connection refused" instead of falling back to the caller's database (gastownhall/beads#5756) or starting a server.
 
 ## Changes
 
+- **0.2.4**: `export` (`-o`/`--output`, or stdout) and `flatten` (`--dry-run`, `--force`/`-f`, `--json`), with a per-store commit counter and `BD_FAKE_COMMITS` to start it.
 - **0.2.3**: works on Python 3.15, whose JSON scanner needs `array_hook`; a newer one that refuses the settings falls back to `json`. Tests run on macOS's `/bin/bash` 3.2 and without GNU `timeout`.
 - **0.2.2**: `count --created-after --created-before --closed-after --closed-before`, and `BD_FAKE_NOW` to stamp issues with chosen times. `list`, `ready` and `gate list` order by `created_at` then id, as bd does (they ordered by insertion).
 - **0.2.1**: the `--readonly` global flag, read-only mode from `BD_READONLY` and `.beads/config.yaml`, and `count`.
@@ -144,6 +160,10 @@ Differences from bd 1.3.0 left alone, found by review and not worth the code:
 - An RFC3339 `count` bound whose UTC instant is outside years 0000-9999 (`9999-12-31T23:59:59-23:59`, `0000-01-01T00:00:00+01:00`): bd exits 1 with dolt's `Incorrect datetime value`, the fake exits 64. Not contracted. A bare date in that range is answered by bd in any zone; the fake answers it too, except `0000-01-01`, which it refuses (64) because the C library has no year 0.
 - A bare date at a local midnight a zone skips (a spring-forward gap at 00:00): the fake takes the C library's answer, bd Go's.
 - A store's `created_at` or `closed_at` that is not RFC3339 (a hand-edited one) exits 64 when a date filter reads it.
+
+- `export` leaves out what bd does by default and the fake never has: wisps (`--ephemeral`), templates, and the infrastructure types (agents, roles, messages). The fake's `create --type agent` makes an issue `export` writes and bd's would not. Memories (`bd remember`) are left out by bd too, without `--include-memories` or `--all`, which the fake refuses.
+- An `export -o` whose rename fails after the temp file is written (`FILE` is a directory) exits 1 with `failed to finalize export file: …`, worded by the fake, not probed.
+- The `flatten` commit counter moves once per call that writes; bd 1.3.0's count after `init` is 76 (embedded), not 1. A create after a flatten is one commit in both, contracted.
 
 ## Drift protection
 
